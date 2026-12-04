@@ -1,7 +1,8 @@
 # netsim
 
-netsim turns an OpenWrt router (TP-Link TL-MR6400 v7) into a controllable bad-internet simulator. A device joins
-the router by Wi-Fi or cable and gets whatever network conditions you apply: slow, laggy, lossy, intermittent,
+netsim turns an OpenWrt router into a controllable bad-internet simulator. It is built and tested on a TP-Link
+TL-MR6400 v7, and other OpenWrt routers should work too (see [Other OpenWrt routers](#hardware-and-status)).
+A device joins the router by Wi-Fi or cable and gets whatever network conditions you apply: slow, laggy, lossy, intermittent,
 or connected but broken. Nothing is installed on the device under test.
 
 You control it from a web panel, an HTTP API or an MCP server, so an AI assistant can change the network while
@@ -225,8 +226,23 @@ netsim is built so a test cannot lock you out or leave the network broken.
   firmware with every dependency built in.
 - netsim itself is about 220 KB installed.
 
-**Other routers.** Other OpenWrt routers should work with changes to `/etc/config/netsim`, where all hardware
-details live. This is untested.
+**Other OpenWrt routers.** netsim is not tied to this model. Nothing in the code names an interface, subnet or
+port: every hardware detail lives in `/etc/config/netsim`. So other routers that run a current OpenWrt should work
+once that file matches them. Only the TL-MR6400 v7 has been tested so far. Reports and fixes for other models are
+welcome.
+
+What a router needs:
+- OpenWrt with `apk` (current snapshots and releases), and these packages: `kmod-sched-core`, `kmod-sched`,
+  `kmod-netem`, `kmod-ifb`, `kmod-sched-connmark`, `uhttpd`, `uhttpd-mod-ucode`, `ucode` with its `fs`, `uloop`,
+  `ubus`, `uci`, `socket` and `digest` modules, `conntrack`, `kmod-nf-conntrack-netlink` and `kmod-nft-bridge`.
+  The list is kept in `image/build.sh`.
+- About 1 MB of free flash for netsim. The tested router has 128 MB of RAM.
+- For Wi-Fi features, a radio driven by hostapd. For modem features, a QMI modem (`uqmi`). The other features
+  don't need either.
+
+On a release build, install the packages from the feed and then run `router/deploy.sh`. On a snapshot build, the
+kernel modules must match the exact kernel, so build firmware with them included: `image/build.sh` takes the
+router's profile in `PROFILE` (the Image Builder for your router's target is needed too). Details are in [docs/INSTALL.md](docs/INSTALL.md).
 
 **Verified and pending**
 - Verified on the test rig (a real OpenWrt container): shaping, outages, blocks, DNS faults, DHCP and IP changes,
