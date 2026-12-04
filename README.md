@@ -7,7 +7,7 @@ or connected but broken. Nothing is installed on the device under test.
 You control it from a web panel, an HTTP API or an MCP server, so an AI assistant can change the network while
 it tests your app.
 
-![The netsim web panel: active changes with countdowns, one-tap Quick start levels, automatic tests and a one-line row per device](docs/images/panel-desktop.png)
+![The netsim web panel: active changes with countdowns, one-tap Quick start levels and automatic tests](docs/images/panel-overview.png)
 
 ## Why it exists
 
@@ -149,12 +149,32 @@ Needs Node 20 or later. Setup for the Claude desktop app, the tool list and the 
 [mcp/README.md](mcp/README.md). Requests carry `X-Netsim-Source: mcp`, so the event log shows which changes came
 from the assistant.
 
-The panel's cards for network quality, DNS faults, scheduled drops and outages. Most have one-tap patterns that
-fill in the fields:
 
-![Network quality, DNS faults, Scheduled drops and Outages cards in the netsim panel](docs/images/panel-cards.png)
+## Screenshots
 
-_Screenshots use sample devices from the test mock, not a real network._
+Taken from the panel running against the test mock, with sample devices, not a real network.
+
+**Each device on one line.** Options opens rename, cutting open connections, and what the device is talking to,
+with the most-used names first. Block a name in two taps.
+
+![Each device card with one device's options open, showing the names it looked up and how much data each used](docs/images/panel-device-options.png)
+
+**Network quality, DNS faults, drops and outages.** Most cards have one-tap patterns that fill in the fields.
+
+![Network quality, DNS faults, Scheduled drops and Outages cards](docs/images/panel-cards.png)
+
+**Custom network quality.** Delay, jitter, loss and speed, per direction if you need it.
+
+![Network quality card with custom settings open](docs/images/panel-network-quality.png)
+
+**The router itself.** IP addresses and reservations, turning the router off and on, Wi-Fi kicks and signal
+strength, and switching between internet connections, by hand or automatically.
+
+![IP addresses, Turn off the router, Wi-Fi and Internet connection cards](docs/images/panel-router.png)
+
+**On a phone.** The panel is built to be used from a phone next to the device under test.
+
+<img src="docs/images/panel-phone.png" width="320" alt="The netsim panel on a phone, showing the active changes with countdowns">
 
 ## Typical uses
 
