@@ -22,6 +22,7 @@ install_file engine/uplink.uc           usr/share/ucode/netsim/uplink.uc       0
 install_file controller/uplink.uc       usr/share/ucode/netsim/uplinkctl.uc    0644
 install_file engine/power.uc            usr/share/ucode/netsim/power.uc        0644
 install_file controller/power.uc        usr/share/ucode/netsim/powerctl.uc     0644
+install_file controller/lookups.uc      usr/share/ucode/netsim/lookups.uc      0644
 install_file files/netsim-uplink        usr/sbin/netsim-uplink                 0755
 install_file files/doh.json             usr/share/netsim/doh.json              0644
 install_file files/netsim-uninstall     usr/sbin/netsim-uninstall              0755

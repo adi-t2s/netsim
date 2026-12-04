@@ -105,6 +105,28 @@ class S01Crud(Base):
         self.assertEqual(code, 200)
         self.assertEqual(d["scenario"]["steps"][0]["body"]["mode"], "random")
 
+    def test_builtin_steps_pass_the_full_check(self):
+        """Every built-in's step bodies pass the save-time check (built-ins are not checked at load).
+        Optional steps stay unchecked, except uplink ones, whose dry check needs no hardware."""
+        code, d = api("GET", "/scenarios")
+        self.assertEqual(code, 200)
+        for name, sc in d["scenarios"].items():
+            if not sc.get("builtin"):
+                continue
+            with self.subTest(scenario=name):
+                steps = []
+                for st in sc["steps"]:
+                    st = {k: v for k, v in st.items() if k in ("action", "body", "hold_s", "note", "optional")}
+                    if st.get("action") == "uplink":
+                        st.pop("optional", None)
+                    steps.append(st)
+                body = {"description": "check", "steps": steps}
+                if sc.get("params"):
+                    body["params"] = sc["params"]
+                c, r = api("PUT", "/scenarios/chk_" + name, body)
+                self.assertEqual(c, 200, r)
+                api("DELETE", "/scenarios/chk_" + name)
+
     def test_custom_crud(self):
         body = {"description": "test", "steps": [
             {"action": "conditions", "body": {"latency_ms": 100}, "hold_s": 5, "note": "slow"},
@@ -436,6 +458,70 @@ class S04Builtins(Base):
         self.assertEqual(acts[-1], "scenario.finish")
         self.assertIn("outage.start", acts)
         self.assertEqual([e["step"] for e in events_since(self.t_start, "scenario.step")], [1, 2, 3])
+
+
+class S05RouterWideSteps(Base):
+    """Step actions power, wifi_kick, wifi_txpower, wifi_restart; optional steps. The plain rig has no Wi-Fi, so
+    Wi-Fi steps fail there when they run (rig/test_wifi.py runs them against a stand-in access point)."""
+
+    def test_new_actions_checked_when_they_run(self):
+        # Not checked on save: these act at once, or depend on who starts the run.
+        self.put("t_rw", {"steps": [{"action": a, "body": b, "hold_s": 2} for a, b in [
+            ("wifi_kick", {"mac": "all"}), ("wifi_txpower", {"dbm": 10}), ("wifi_restart", {}),
+            ("power", {"state": "off", "boot_s": 0})]]})
+        sc = api("GET", "/scenarios/t_rw")[1]["scenario"]
+        self.assertEqual([x["action"] for x in sc["steps"]], ["wifi_kick", "wifi_txpower", "wifi_restart", "power"])
+        for body, field in [({"steps": [{"action": "wifi_kick", "hold_s": 2, "optional": "yes"}]}, "steps[0].optional"),
+                            ({"steps": [{"action": "wifi_explode", "hold_s": 2}]}, "steps[0].action")]:
+            code, d = api("PUT", "/scenarios/t_bad", body)
+            self.assertEqual(code, 400, d)
+            self.assertEqual(d["error"]["field"], field, d)
+        self.assertFalse(netsim_present(), kernel_state())
+
+    def test_optional_step_is_skipped_and_the_scenario_goes_on(self):
+        self.put("t_opt", {"steps": [
+            {"action": "wifi_kick", "body": {"mac": "all"}, "hold_s": 2, "optional": True, "note": "kick everyone"},
+            # An optional step's body is not checked on save either.
+            {"action": "conditions", "body": {"latency_ms": "lots"}, "hold_s": 2, "optional": True},
+            {"action": "outage", "body": {"mode": "drop"}, "hold_s": 4}]})
+        self.assertTrue(api("GET", "/scenarios/t_opt")[1]["scenario"]["steps"][0]["optional"])
+        d = self.run_sc("t_opt", {"target": {"devices": [A]}})
+        self.assertEqual(d["scenario"]["step"], 1)
+        self.assertEqual(d["state"]["rules"], [])
+        sc = wait_step(3, 10)
+        self.assertEqual(len(sc["rules"]), 1)
+        _, loss = ping("client-a", X, 5, 0.1, wait=1)
+        self.assertEqual(loss, 1.0, "step 3 (drop) not applied after the skipped steps")
+        wait_idle()
+        steps = events_since(self.t_start, "scenario.step")
+        self.assertEqual([e["step_action"] for e in steps], ["wifi_kick", "conditions", "outage"])
+        self.assertIs(steps[0].get("skipped"), True, steps[0])
+        self.assertIn("Wi-Fi", steps[0]["error"])
+        self.assertIs(steps[1].get("skipped"), True, steps[1])
+        self.assertIsNone(steps[2].get("skipped"))
+        # A run-time target is not added to a router-wide step; it is to the others.
+        self.assertNotIn("target", steps[0]["body"])
+        self.assertEqual(steps[2]["body"]["target"], {"devices": [A]})
+        self.assertEqual(events_since(self.t_start, "scenario.stop"), [])
+        self.assertEqual(len(events_since(self.t_start, "scenario.finish")), 1)
+
+    def test_failing_step_stops_the_scenario(self):
+        self.put("t_fail", {"steps": [
+            {"action": "conditions", "body": {"latency_ms": 100}, "hold_s": 2},
+            {"action": "wifi_kick", "body": {"mac": "all"}, "hold_s": 5},
+            {"action": "outage", "body": {"mode": "drop"}, "hold_s": 5}]})
+        self.run_sc("t_fail")
+        wait_idle(10)
+        stops = events_since(self.t_start, "scenario.stop")
+        self.assertEqual([(e["reason"], e["step"]) for e in stops], [("error", 2)], stops)
+        self.assertIn("Wi-Fi", stops[0]["error"])
+        self.assertEqual(status()["rules"], [])
+        self.assertFalse(netsim_present(), kernel_state())
+        # A failing first step: the run itself answers 500 step_failed and nothing stays applied.
+        self.put("t_fail1", {"steps": [{"action": "wifi_restart", "hold_s": 2}]})
+        d = self.run_sc("t_fail1", expect=500)
+        self.assertEqual(d["error"]["code"], "step_failed", d)
+        self.assertIsNone(status()["scenario"])
 
 
 if __name__ == "__main__":

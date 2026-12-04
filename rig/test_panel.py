@@ -34,7 +34,7 @@ VALIDATE_UC = os.path.join(ROOT, "router", "controller", "validate.uc")
 ENV = dict(os.environ, PATH=os.path.expanduser("~/.orbstack/bin") + ":" + os.environ.get("PATH", ""))
 PANEL_URL = "http://192.168.8.1:8080"
 PANEL_FILES = ["index.html", "app.js", "style.css"]
-SIZE_BUDGET = 150 * 1024
+SIZE_BUDGET = 160 * 1024   # raised from 150 KiB on 4 Dec 2026 (our own cap, not flash)
 METHODS = ("get", "put", "post", "patch", "delete")
 
 

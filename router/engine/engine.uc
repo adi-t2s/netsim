@@ -223,15 +223,18 @@ export function nft_config(cfg, eff) {
 
 	for (let d in eff.drops) {
 		let [ a, b ] = addr_matches(d.devices, d.dest);
+		// large_packets: only packets over max_bytes. Forwarded GRO packets count as their merged size; they
+		// are built from full-size segments, which are the ones a smaller path MTU drops anyway.
+		let big = d.max_bytes ? sprintf('meta length > %d', d.max_bytes) : '';
 		if (!a && !b) {
-			push(fwd, rule([ sprintf('iifname "%s"', cfg.lan_dev) ], 'drop', d.id));
-			push(fwd, rule([ sprintf('oifname "%s"', cfg.lan_dev) ], 'drop', d.id));
+			push(fwd, rule([ sprintf('iifname "%s"', cfg.lan_dev), big ], 'drop', d.id));
+			push(fwd, rule([ sprintf('oifname "%s"', cfg.lan_dev), big ], 'drop', d.id));
 		}
 		else {
-			push(fwd, rule([ a ], 'drop', d.id));
-			push(fwd, rule([ b ], 'drop', d.id));
+			push(fwd, rule([ a, big ], 'drop', d.id));
+			push(fwd, rule([ b, big ], 'drop', d.id));
 		}
-		if (!d.dest) {
+		if (!d.dest && !d.max_bytes) {
 			// Without the internet, name lookups through the router fail too.
 			let src = d.devices ? 'ip saddr ' + set_expr(d.devices) : '';
 			push(inp, rule([ sprintf('iifname "%s"', cfg.lan_dev), src, 'meta l4proto { tcp, udp } th dport 53' ], 'drop', d.id));

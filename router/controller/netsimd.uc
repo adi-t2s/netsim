@@ -20,6 +20,7 @@ import * as Dns from 'netsim.dnsctl';     // F12-F14 DNS faults, F13 no-internet
 import * as Dhcp from 'netsim.dhcp';      // F33 IP rotation, F34 reserved IPs (controller/dhcp.uc)
 import * as Wifi from 'netsim.wifi';      // F18 kick, F19 txpower, F31 Wi-Fi restart (controller/wifi.uc), hardware-pending
 import * as Uplink from 'netsim.uplinkctl';   // F15-F17, F31 modem restart, F32 radio mode (controller/uplink.uc), hardware-pending
+import * as Lookups from 'netsim.lookups';   // GET /lookups: names each device looked up (controller/lookups.uc)
 import * as PowerCtl from 'netsim.powerctl';  // F35 turn off (controller/power.uc; bridge/switch/Wi-Fi in engine/power.uc)
 
 const VERSION = '0.1.0';
@@ -330,7 +331,7 @@ function rule_num(r) { return +substr(r.id, 2); }
 
 // Is this rule currently dropping traffic (outage in its "down" phase)?
 function is_dropping(r) {
-	return r.kind == 'outage' && (r.mode == 'drop' || ((r.mode == 'flap' || r.mode == 'random') && r.phase == 'down'));
+	return r.kind == 'outage' && (r.mode == 'drop' || r.mode == 'large_packets' || ((r.mode == 'flap' || r.mode == 'random') && r.phase == 'down'));
 }
 
 function shapes_traffic(r) {
@@ -384,9 +385,11 @@ function effective() {
 			push(eff.shapes, { id: r.id, seq: rule_num(r), devices: dv.ips, dest_cidrs: edest?.cidrs, dest_set: edest?.set,
 				spec: (dv.ips ? 2 : 0) + (edest ? 1 : 0), down: direction(r.applied, 'down'), up: direction(r.applied, 'up') });
 		else if (is_dropping(r))
-			push(eff.drops, { id: r.id, devices: dv.ips, dest: edest });
+			push(eff.drops, { id: r.id, devices: dv.ips, dest: edest, max_bytes: r.params?.max_bytes });
 		else if (r.kind == 'block' && r.mode == 'kill_established')
 			push(eff.kills, { id: r.id, devices: dv.ips, dest: edest });
+		else if (r.kind == 'block' && r.phase == 'up')
+			continue;   // on/off block, in its reachable phase
 		else if (r.kind == 'block')
 			push(eff.blocks, { id: r.id, devices: dv.ips, dest: edest, mode: r.mode });
 	}
@@ -529,7 +532,7 @@ function schedule() {
 
 function advance_phase(r, t) {
 	if (r.kind == 'power') PowerCtl.advance(r, t);   // off -> boot_lan -> boot_services
-	else if (r.mode == 'flap') {
+	else if (r.mode == 'flap' || (r.kind == 'block' && r.params?.up_s != null)) {
 		r.phase = (r.phase == 'down') ? 'up' : 'down';
 		r.phase_until = t + ((r.phase == 'down') ? r.params.down_s : r.params.up_s) * 1000;
 	}
@@ -724,10 +727,10 @@ function int_field(body, k, range, def, clamped) {
 }
 
 function post_outage(body, source) {
-	let modes = [ 'drop', 'flap', 'brownout', 'random' ];
+	let modes = [ 'drop', 'flap', 'brownout', 'random', 'large_packets' ];
 	if (index(modes, body.mode) < 0) return fail(400, V.err('invalid_value', 'mode must be one of: ' + join(', ', modes), 'mode'));
 	let common = [ 'mode', 'target', 'duration_s', 'hold', 'label' ];
-	let extra = { drop: [], flap: [ 'up_s', 'down_s' ], random: [ 'min_s', 'max_s', 'avg_interval_s' ], brownout: [ 'overrides', 'preset' ] }[body.mode];
+	let extra = { drop: [], flap: [ 'up_s', 'down_s' ], random: [ 'min_s', 'max_s', 'avg_interval_s' ], brownout: [ 'overrides', 'preset' ], large_packets: [ 'max_bytes' ] }[body.mode];
 	let bad = V.only_keys(body, [ ...common, ...extra ]);
 	if (bad) return fail(400, bad);
 	let t = V.target(body.target);
@@ -763,12 +766,18 @@ function post_outage(body, source) {
 		r.phase = 'up';
 		r.phase_until = now_ms() + int(av[0] * (0.2 + 1.6 * rand01()) * 1000);
 	}
+	else if (body.mode == 'large_packets') {
+		// Packets bigger than max_bytes vanish without an error (a path-MTU black hole): small requests work,
+		// big downloads and uploads stall.
+		let mb = int_field(body, 'max_bytes', [ 576, 1480 ], 1400, clamped); if (type(mb) == 'object') return fail(400, mb);
+		r.params = { max_bytes: mb[0] };
+	}
 	else r.params = {};
 	return add_rule(r, source, 'outage.start', clamped);
 }
 
 function post_block(body, source) {
-	let bad = V.only_keys(body, [ 'dest', 'port', 'proto', 'mode', 'target', 'duration_s', 'hold', 'label', 'repeat_every_s' ]);
+	let bad = V.only_keys(body, [ 'dest', 'port', 'proto', 'mode', 'target', 'duration_s', 'hold', 'label', 'repeat_every_s', 'down_s', 'up_s' ]);
 	if (bad) return fail(400, bad);
 	if (body.dest == null) return fail(400, V.err('missing_field', 'dest is required: an IPv4 address, CIDR or domain', 'dest'));
 	let dv = V.dest_value(body.dest, 'dest');
@@ -800,7 +809,19 @@ function post_block(body, source) {
 		params.repeat_every_s = int(rp[0] + 0.5);
 	}
 	else if (mode == 'kill_established') params.repeat_every_s = null;
-	return add_rule({ kind: 'block', mode, dest: dv.value, port, proto, target: t.value, view_dest, params, label: lb.value, ...d.value },
+	// On and off: blocked for down_s, reachable for up_s, repeating (starts blocked).
+	let phase = null, phase_until = null;
+	if (body.down_s != null || body.up_s != null) {
+		if (mode == 'kill_established') return fail(400, V.err('invalid_value', 'down_s and up_s apply to blackhole and refuse; use repeat_every_s with kill_established', body.down_s != null ? 'down_s' : 'up_s'));
+		if (body.up_s == null || body.down_s == null) return fail(400, V.err('missing_field', 'on and off needs both down_s and up_s', body.up_s == null ? 'up_s' : 'down_s'));
+		let dn = int_field(body, 'down_s', [ 1, 3600 ], null, clamped); if (type(dn) == 'object') return fail(400, dn);
+		let up = int_field(body, 'up_s', [ 1, 3600 ], null, clamped); if (type(up) == 'object') return fail(400, up);
+		params.down_s = dn[0];
+		params.up_s = up[0];
+		phase = 'down';
+		phase_until = now_ms() + dn[0] * 1000;
+	}
+	return add_rule({ kind: 'block', mode, dest: dv.value, port, proto, target: t.value, view_dest, params, label: lb.value, phase, phase_until, ...d.value },
 		source, 'block.start', clamped);
 }
 
@@ -927,10 +948,17 @@ function api(a) {
 	case 'reset':   return (e = allow('POST')) ?? reset(source);
 	case 'dns':     return (e = allow('POST')) ?? post_parsed(Dns.parse_dns(body), source, 'dns.start');
 	case 'dhcp':    return dhcp_route(segs, method, body, source);
-	case 'scenarios': return Scenarios.route(method, segs, body, source);
+	case 'scenarios': return Scenarios.route(method, segs, body, source, a.client);
 	case 'uplink':  return Uplink.route(method, segs, body, source);
 	case 'wifi':    return Wifi.route(method, segs, body, source, a.client);   // client: S1 guard (requester's own link)
 	case 'power':   return (e = allow('POST')) ?? power_route(body, source, a.client);
+	case 'lookups':
+		if (length(segs) != 1) break;
+		if (method == 'DELETE') { Lookups.clear(); return ok({ cleared: true }); }
+		if ((e = allow('GET'))) return e;
+		let dev = a.query?.device;
+		if (dev != null && !(type(dev) == 'string' && V.is_mac(lc(dev)))) return fail(400, V.err('invalid_value', 'device must be a MAC address', 'device'));
+		return ok(Lookups.view(dev ? lc(dev) : null));
 
 	case 'presets':
 		if (length(segs) == 1) return (e = allow('GET')) ?? ok({ presets: Presets.all() });
@@ -993,15 +1021,20 @@ const STEP_ACTIONS = {
 	dns:         { method: 'POST', path: '/dns',         dry_safe: true },
 	dhcp_rotate: { method: 'POST', path: '/dhcp/rotate', dry_safe: true },
 	uplink:      { method: 'POST', path: '/uplink',      dry_safe: true },
+	// These act at once (or need the requester), so they are checked when their step runs.
+	power:        { method: 'POST', path: '/power',         dry_safe: false },
+	wifi_kick:    { method: 'POST', path: '/wifi/kick',     dry_safe: false },
+	wifi_txpower: { method: 'POST', path: '/wifi/txpower',  dry_safe: false },
+	wifi_restart: { method: 'POST', path: '/wifi/restart',  dry_safe: false },
 };
 
-function step_call(action, body, source, dry) {
+function step_call(action, body, source, dry, client) {
 	let a = STEP_ACTIONS[action];
 	if (!a) return null;
 	if (dry && !a.dry_safe) return ok({ dry_run: 'skipped' });
 	dry_run = !!dry;
 	let res;
-	try { res = api({ method: a.method, path: a.path, body, source }); }
+	try { res = api({ method: a.method, path: a.path, body, source, client }); }
 	catch (ex) { res = fail(500, V.err('internal_error', sprintf('%s', ex))); }
 	dry_run = false;
 	return res;
@@ -1026,6 +1059,7 @@ Wifi.init({ conn, log: log_event, add_rule, rules: () => rules, now: now_ms, iso
 Wifi.clear();   // S4: undo what a dead controller left on the radios (markers in /tmp/netsim/wifi)
 Uplink.init({ conn, log: log_event, add_rule, rules: () => rules, now: now_ms, iso, status, dry: () => dry_run,
 	reconcile: () => { let { r } = reconcile(); if (!r.ok) log_event('controller', 'engine.error', { where: r.where, error: r.error }); } });   // S4/S5: undoes leftovers
+Lookups.init({ ipmac: ip_mac_map, lan_ip: () => cfg.lan_ip, names: () => names, now: now_ms, iso, log: log_event });
 Scenarios.init({
 	call: step_call, actions: () => keys(STEP_ACTIONS), reset, status,
 	remove_rule: (id, source) => api({ method: 'DELETE', path: '/rules/' + id, source }),

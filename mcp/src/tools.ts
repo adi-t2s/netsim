@@ -11,6 +11,7 @@
 // pending: the router may not implement the endpoint yet (Phase 3/4); 404/405/501 become "not available yet".
 
 import { z } from "zod";
+import { OVERVIEW } from "./overview.js";
 import { clockUtc, conditionsText, notes, ruleCreated, statusText } from "./summary.js";
 
 type Obj = Record<string, any>;
@@ -32,6 +33,10 @@ export interface ToolDef {
   localArgs?: string[];
   /** Arg name -> dotted path in the JSON body. Unlisted body args go at the top level under their own name. */
   bodyMap?: Record<string, string>;
+  /** Fields always sent in the body, whatever the args (e.g. {"state": "off"} for POST /power). */
+  fixedBody?: Obj;
+  /** Answered by the MCP server itself, without calling the router (method and path are then unused). */
+  local?: boolean;
   impairing?: boolean;
   readOnly?: boolean;
   pending?: boolean;
@@ -160,6 +165,39 @@ function devicesText(d: Obj): string {
   return lines.join("\n");
 }
 
+function lookupsText(d: Obj): string {
+  if (d?.enabled === false) return `Recent lookups are turned off on the router. ${d.note ?? ""}`.trim();
+  const devs: Obj[] = Array.isArray(d?.devices) ? d.devices : [];
+  if (!devs.length) return "No lookups seen yet. Names appear a few seconds after a device looks them up.";
+  const lines = [`Lookups by ${devs.length} device${devs.length === 1 ? "" : "s"} (newest first):`];
+  for (const x of devs) {
+    lines.push(`- ${x.mac ?? "unknown MAC"} ${x.ip ?? ""}${x.name ? ` "${x.name}"` : ""}, last ${clockUtc(x.last_seen) ?? x.last_seen}:`);
+    for (const l of x.lookups ?? [])
+      lines.push(`    ${l.name}: ${sizeText(l.bytes)} (${l.count}x, last ${clockUtc(l.last_seen) ?? l.last_seen})`);
+  }
+  return lines.join("\n");
+}
+
+function sizeText(b: unknown): string {
+  if (typeof b !== "number") return "? data";
+  if (b < 1000) return `${b} B`;
+  if (b < 1e6) return `${(b / 1e3).toFixed(1)} kB`;
+  if (b < 1e9) return `${(b / 1e6).toFixed(1)} MB`;
+  return `${(b / 1e9).toFixed(2)} GB`;
+}
+
+/** Each device's names by data (bytes), most first, so the backends the app really uses come first. */
+function lookupsByBytes(d: Obj): Obj {
+  if (!Array.isArray(d?.devices)) return d;
+  return {
+    ...d,
+    devices: d.devices.map((x: Obj) => ({
+      ...x,
+      lookups: Array.isArray(x.lookups) ? [...x.lookups].sort((a: Obj, b: Obj) => (b.bytes ?? 0) - (a.bytes ?? 0)) : x.lookups,
+    })),
+  };
+}
+
 function genericRule(what: string) {
   return (d: Obj, a: Obj) => (d && "id" in d && "expires_at" in d ? ruleCreated(what, d, a) : `${what}. ${notes(d)}`.trim());
 }
@@ -167,6 +205,21 @@ function genericRule(what: string) {
 // ---- the tools -------------------------------------------------------------------------------------
 
 export const TOOLS: ToolDef[] = [
+  {
+    name: "get_overview",
+    title: "netsim overview",
+    description:
+      "What netsim can do and how to use it well: the rule model, every capability grouped by what you want to " +
+      "simulate with the tool for each, the safety rules and worked examples. Call this first if you are new to netsim. " +
+      "Answered by the MCP server itself; read-only.",
+    method: "GET",
+    path: "",
+    input: {},
+    readOnly: true,
+    local: true,
+    contract: "openapi",
+    summarize: () => OVERVIEW,
+  },
   {
     name: "get_status",
     title: "Get netsim status",
@@ -195,6 +248,40 @@ export const TOOLS: ToolDef[] = [
     summarize: devicesText,
   },
   {
+    name: "recent_lookups",
+    title: "Recent DNS lookups per device",
+    description:
+      "The host names each LAN device looked up through the router lately (up to 40 per device), sorted by the data " +
+      "the device exchanged with each (bytes, approximate, both directions), most first, with lookup counts and times. " +
+      "The names at the top are the backends the app really uses; pass one to block_host as dest. Devices " +
+      "using their own encrypted DNS (DoH/DoT) don't show, nor do devices under an active break_dns rule. Names show " +
+      "up to about 3 s after the lookup. Read-only.",
+    method: "GET",
+    path: "/lookups",
+    input: {
+      device: macArg.optional().describe("Only this device (MAC address from list_devices). Leave out for every device."),
+    },
+    queryArgs: ["device"],
+    readOnly: true,
+    pending: true,
+    contract: "openapi",
+    shape: (d) => lookupsByBytes(d),
+    summarize: (d) => lookupsText(lookupsByBytes(d)),
+  },
+  {
+    name: "clear_lookups",
+    title: "Forget recent lookups",
+    description:
+      "Forget every device's recent DNS lookups, so that recent_lookups afterwards shows only what devices look up " +
+      "from now on (e.g. clear, open one screen of the app, then call recent_lookups). Changes no network behaviour.",
+    method: "DELETE",
+    path: "/lookups",
+    input: {},
+    pending: true,
+    contract: "openapi",
+    summarize: () => "Recent lookups cleared; names are collected again from the next lookup on.",
+  },
+  {
     name: "list_presets",
     title: "List presets",
     description:
@@ -206,6 +293,38 @@ export const TOOLS: ToolDef[] = [
     readOnly: true,
     contract: "openapi",
     summarize: presetsText,
+  },
+  {
+    name: "save_preset",
+    title: "Save a custom preset",
+    description:
+      "Create or replace a custom network preset (configuration: kept across reboots) with the same values as " +
+      "set_conditions, e.g. the shop's own Wi-Fi as measured. Built-in presets can't be changed (409). Apply it " +
+      "afterwards with apply_preset. Changes no network behaviour by itself.",
+    method: "PUT",
+    path: "/presets/{name}",
+    input: {
+      name: z
+        .string()
+        .regex(/^[a-z0-9][a-z0-9_-]{0,31}$/)
+        .describe("Preset name: 1-32 characters, a-z 0-9 _ -, starting with a letter or digit, e.g. shop_wifi."),
+      description: z.string().max(200).optional().describe("Optional description (up to 200 characters)."),
+      ...conditionShape,
+    },
+    pathArgs: ["name"],
+    contract: "openapi",
+    summarize: (d, a) => `Saved preset ${d?.name ?? a.name}: ${conditionsText(d?.preset)}.${notes(d)}`,
+  },
+  {
+    name: "delete_preset",
+    title: "Delete a custom preset",
+    description: "Delete a custom preset (configuration). Built-in presets can't be deleted (409). Rules already applied from it keep their values.",
+    method: "DELETE",
+    path: "/presets/{name}",
+    input: { name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,31}$/).describe("Custom preset name from list_presets.") },
+    pathArgs: ["name"],
+    contract: "openapi",
+    summarize: (d, a) => `Deleted preset ${d?.deleted ?? a.name}.`,
   },
   {
     name: "apply_preset",
@@ -255,12 +374,15 @@ export const TOOLS: ToolDef[] = [
       "Cut the connection. mode drop: nothing is forwarded, connections hang and then time out. flap: down for down_s, " +
       "up for up_s, repeating (starts down). random: drops of min_s..max_s seconds at an average gap of " +
       "avg_interval_s. brownout: the link stays up but crawls (50 kbit/s, +1.5 s, 10% loss), so requests mostly time " +
-      "out. The router's own API is never affected. " +
+      "out. large_packets: packets bigger than max_bytes vanish silently in both directions (a path-MTU black hole): " +
+      "pings, DNS and small requests work, but big downloads/uploads stall. The router's own API is never affected. " +
       REVERT,
     method: "POST",
     path: "/outage",
     input: {
-      mode: z.enum(["drop", "flap", "brownout", "random"]).describe("drop, flap, brownout or random."),
+      mode: z
+        .enum(["drop", "flap", "brownout", "random", "large_packets"])
+        .describe("drop, flap, brownout, random or large_packets."),
       up_s: z.number().int().min(1).max(3600).optional().describe("flap only, required for flap: seconds up per cycle."),
       down_s: z.number().int().min(1).max(3600).optional().describe("flap only, required for flap: seconds down per cycle."),
       min_s: z.number().int().min(1).max(600).optional().describe("random only: shortest drop in seconds (default 2)."),
@@ -272,6 +394,13 @@ export const TOOLS: ToolDef[] = [
         .max(3600)
         .optional()
         .describe("random only: average seconds between drops (default 60)."),
+      max_bytes: z
+        .number()
+        .int()
+        .min(576)
+        .max(1480)
+        .optional()
+        .describe("large_packets only: largest IP packet in bytes, headers included, that still gets through (576-1480, default 1400)."),
       preset: z.string().optional().describe("brownout only: base preset (default brownout)."),
       overrides: overridesArg,
       ...targetArgs,
@@ -288,7 +417,9 @@ export const TOOLS: ToolDef[] = [
           ? ` (down ${p.down_s ?? a.down_s} s / up ${p.up_s ?? a.up_s} s)`
           : a.mode === "random"
             ? ` (drops ${p.min_s ?? a.min_s ?? 2}-${p.max_s ?? a.max_s ?? 15} s, every ~${p.avg_interval_s ?? a.avg_interval_s ?? 60} s)`
-            : "";
+            : a.mode === "large_packets"
+              ? ` (packets over ${p.max_bytes ?? a.max_bytes ?? 1400} bytes dropped)`
+              : "";
       return ruleCreated(`Started ${a.mode} outage${extra}`, d, a);
     },
   },
@@ -299,8 +430,9 @@ export const TOOLS: ToolDef[] = [
       "Make one destination (IP, CIDR or domain, optionally one port/protocol) fail while everything else works. " +
       "mode blackhole (default): packets vanish, the app hangs until its own timeout. refuse: connection refused / " +
       "unreachable at once, the app fails fast. kill_established: connections already open to dest are cut so a request " +
-      "dies mid-flight, new connections work; repeat_every_s cuts again every N s. dest \"0.0.0.0/0\" means every " +
-      "destination. " +
+      "dies mid-flight, new connections work; repeat_every_s cuts again every N s. down_s + up_s (blackhole or refuse " +
+      "only) make it on and off: blocked for down_s, reachable for up_s, repeating, starting blocked. " +
+      "dest \"0.0.0.0/0\" means every destination. " +
       REVERT,
     method: "POST",
     path: "/block",
@@ -316,6 +448,20 @@ export const TOOLS: ToolDef[] = [
         .max(3600)
         .optional()
         .describe("kill_established only: cut open connections again every N seconds (5-3600) until the rule ends."),
+      down_s: z
+        .number()
+        .int()
+        .min(1)
+        .max(3600)
+        .optional()
+        .describe("On and off (with up_s; blackhole or refuse only): seconds blocked per cycle (1-3600)."),
+      up_s: z
+        .number()
+        .int()
+        .min(1)
+        .max(3600)
+        .optional()
+        .describe("On and off (with down_s): seconds reachable per cycle (1-3600)."),
       devices: devicesArg,
       ...durationArgs,
       ...labelArg,
@@ -330,7 +476,9 @@ export const TOOLS: ToolDef[] = [
       const what =
         mode === "kill_established"
           ? `Cutting open connections to ${a.dest}${port}${proto}${a.repeat_every_s ? ` every ${a.repeat_every_s} s` : " once"}`
-          : `Blocked ${a.dest}${port}${proto} (${mode})`;
+          : a.down_s && a.up_s
+            ? `Blocking ${a.dest}${port}${proto} (${mode}) on and off: ${a.down_s} s blocked, ${a.up_s} s reachable, starting blocked`
+            : `Blocked ${a.dest}${port}${proto} (${mode})`;
       return ruleCreated(what, d, a, "for");
     },
   },
@@ -384,7 +532,7 @@ export const TOOLS: ToolDef[] = [
       )(d, a),
   },
   {
-    // contract: guessed (REQUIREMENTS F15, F16). openapi.yaml has POST /uplink as a 501 placeholder. Hardware-pending.
+    // Hardware-pending (F15, F16): the rig has an Ethernet WAN and no modem.
     name: "switch_uplink",
     title: "Switch or kill an uplink",
     description:
@@ -397,35 +545,200 @@ export const TOOLS: ToolDef[] = [
     path: "/uplink",
     input: {
       action: z.enum(["select", "kill"]).describe("select an uplink, or kill one."),
-      uplink: z.enum(["wan", "cellular", "auto"]).describe("wan, cellular, or auto (select only)."),
+      uplink: z.enum(["wan", "cellular", "auto"]).describe("wan, cellular, or auto (select only: both up, failover decides)."),
       ...durationArgs,
       ...labelArg,
     },
     impairing: true,
     pending: true,
-    contract: "guessed",
+    contract: "openapi",
     summarize: (d, a) => genericRule(`Uplink ${a.action} ${a.uplink}`)(d, a),
   },
   {
-    // contract: guessed (REQUIREMENTS F18). openapi.yaml has POST /wifi/kick as a 501 placeholder. Hardware-pending.
+    name: "get_uplink",
+    title: "Uplink and modem status",
+    description:
+      "The router's internet uplinks (wan Ethernet, cellular 4G/3G): which are up, which one carries traffic, the " +
+      "modem's state (registration, signal, radio mode) and netsim's active uplink rules. Read-only. Needs the real " +
+      "router for the modem parts (hardware-pending).",
+    method: "GET",
+    path: "/uplink",
+    input: {},
+    readOnly: true,
+    pending: true,
+    contract: "openapi",
+    summarize: () => "Uplinks and modem:",
+  },
+  {
+    name: "modem_action",
+    title: "Restart the modem or force 4G/3G",
+    description:
+      "Cellular modem faults. action modem_restart: the cellular uplink goes down and the modem's radio is turned " +
+      "off (mode radio, default) or the modem reboots (mode reset) for duration_s (default 15 s), then it re-registers " +
+      "(about 20-60 s): apps see the mobile connection vanish and return with a new public IP. action modem_mode: force " +
+      "4g (LTE only) or 3g (UMTS only) for duration_s; auto removes it. The original mode is restored when the rule " +
+      "ends (it reverts automatically). Needs the real router (hardware-pending).",
+    method: "POST",
+    path: "/uplink",
+    input: {
+      action: z.enum(["modem_restart", "modem_mode"]).describe("modem_restart or modem_mode."),
+      mode: z
+        .enum(["radio", "reset", "auto", "4g", "3g"])
+        .optional()
+        .describe("modem_restart: radio (default) or reset. modem_mode: 4g, 3g, or auto (remove the forced mode)."),
+      ...durationArgs,
+      ...labelArg,
+    },
+    impairing: true,
+    pending: true,
+    contract: "openapi",
+    summarize: (d, a) => genericRule(`Modem ${a.action}${a.mode ? " " + a.mode : ""}`)(d, a),
+  },
+  {
+    name: "restore_uplink",
+    title: "Restore uplinks",
+    description:
+      "Undo uplink rules now: remove the rules that hold wan, cellular or all uplinks down (kill, a select of the other " +
+      "uplink, a modem restart). Safe; other rules stay.",
+    method: "POST",
+    path: "/uplink",
+    input: { uplink: z.enum(["wan", "cellular", "all"]).describe("wan, cellular or all.") },
+    fixedBody: { action: "restore" },
+    pending: true,
+    contract: "openapi",
+    summarize: (d, a) => `Uplink ${a.uplink} restored.${Array.isArray(d?.removed) ? ` Removed rules: ${d.removed.join(", ") || "none"}.` : ""}`,
+  },
+  {
+    // Hardware-pending (F18): the rig has no Wi-Fi, so the router answers 409 wifi_unavailable there.
     name: "kick_wifi_client",
     title: "Disconnect a Wi-Fi client",
     description:
-      "Disconnect a Wi-Fi device by MAC, once or every repeat_every_s seconds. The device drops off Wi-Fi and " +
+      "Disconnect a Wi-Fi device by MAC, once or every repeat_every_s seconds, or every Wi-Fi device at once with " +
+      "mac \"all\" (once; the device sending the request is skipped). The device drops off Wi-Fi and " +
       "reconnects after a few seconds; apps see the network vanish and come back. Repeats stop after duration_s. " +
       "Needs the real router (hardware-pending); may not be available yet.",
     method: "POST",
     path: "/wifi/kick",
     input: {
-      mac: macArg,
-      repeat_every_s: z.number().int().min(5).max(3600).optional().describe("Kick again every N seconds. Leave out to kick once."),
+      mac: z
+        .string()
+        .regex(/^([0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}|all)$/)
+        .describe("The Wi-Fi client's MAC address, e.g. a4:83:e7:12:34:56, or \"all\" for every Wi-Fi client (once)."),
+      repeat_every_s: z
+        .number()
+        .int()
+        .min(5)
+        .max(3600)
+        .optional()
+        .describe("Kick again every N seconds. Leave out to kick once. Not with mac \"all\"."),
       ...durationArgs,
       ...labelArg,
     },
     impairing: true,
     pending: true,
-    contract: "guessed",
-    summarize: (d, a) => genericRule(`Kicked ${a.mac}${a.repeat_every_s ? ` every ${a.repeat_every_s} s` : ""}`)(d, a),
+    contract: "openapi",
+    summarize: (d, a) =>
+      a.mac === "all" && Array.isArray(d?.kicked)
+        ? `Kicked ${d.kicked.length} Wi-Fi client${d.kicked.length === 1 ? "" : "s"}${d.kicked.length ? ": " + d.kicked.join(", ") : ""}.${notes(d)}`
+        : genericRule(`Kicked ${a.mac}${a.repeat_every_s ? ` every ${a.repeat_every_s} s` : ""}`)(d, a),
+  },
+  {
+    name: "get_wifi",
+    title: "Wi-Fi status",
+    description:
+      "The router's radios, access points, transmit power now and the maximum, connected Wi-Fi clients (MACs, for " +
+      "kick_wifi_client), active kick bans and power overrides. Read-only. available: false means no access point is " +
+      "up (the Docker test rig has no Wi-Fi). Hardware-pending.",
+    method: "GET",
+    path: "/wifi",
+    input: {},
+    readOnly: true,
+    pending: true,
+    contract: "openapi",
+    summarize: (d) => {
+      const c: Obj[] = Array.isArray(d?.clients) ? d.clients : [];
+      return d?.available === false
+        ? "No Wi-Fi access point is up on this router."
+        : `Wi-Fi up; ${c.length} client${c.length === 1 ? "" : "s"}${c.length ? ": " + c.map((x) => x.mac).join(", ") : ""}.`;
+    },
+  },
+  {
+    name: "set_wifi_txpower",
+    title: "Weaken the Wi-Fi signal",
+    description:
+      "Lower the router's Wi-Fi transmit power (dBm, 0-20; the TL-MR6400 maximum is 20) to simulate a weak signal: " +
+      "devices further away get slow, lossy Wi-Fi or lose it. It reverts automatically to the radio's own setting after " +
+      "duration_s. 5 dBm or less from a device that is itself on Wi-Fi is refused (409 would_cut_requester). Needs the " +
+      "real router (hardware-pending).",
+    method: "POST",
+    path: "/wifi/txpower",
+    input: {
+      dbm: z.number().min(0).max(20).describe("Transmit power in dBm (0-20), e.g. 8 for a weak signal."),
+      radio: z.string().optional().describe("Radio name such as radio0; only needed if several radios are up."),
+      ...durationArgs,
+      ...labelArg,
+    },
+    impairing: true,
+    pending: true,
+    contract: "openapi",
+    summarize: (d, a) => genericRule(`Wi-Fi power set to ${a.dbm} dBm`)(d, a),
+  },
+  {
+    name: "restart_wifi",
+    title: "Restart Wi-Fi",
+    description:
+      "Restart the Wi-Fi radios once: every Wi-Fi device disconnects, the radio is back 2 s later and devices " +
+      "reconnect by themselves within about 5-15 s. A one-shot action (no rule, nothing to revert). Refused from a " +
+      "device that is itself on Wi-Fi (409 would_cut_requester): send it from a wired device. Hardware-pending.",
+    method: "POST",
+    path: "/wifi/restart",
+    input: {
+      radio: z.string().optional().describe("Only this radio (e.g. radio0). Leave out for every radio."),
+      ...labelArg,
+    },
+    pending: true,
+    contract: "openapi",
+    summarize: (d) =>
+      `Wi-Fi restarted (${Array.isArray(d?.restarted) ? d.restarted.join(", ") : "radios"}): ${d?.clients_disconnected ?? "?"} ` +
+      `client(s) disconnected, radio back in ${d?.back_in_s ?? 2} s; devices reconnect by themselves.`,
+  },
+  {
+    name: "turn_off_router",
+    title: "Turn the router off",
+    description:
+      "Make the router behave as if it lost power: no internet, LAN devices can't reach each other or the router (no " +
+      "DHCP, DNS, ping, ARP), Wi-Fi down; after duration_s it boots back over boot_s seconds (LAN first, then " +
+      "services). The device that sends this keeps the netsim API and nothing else, so it can turn the router back " +
+      "on. " +
+      REVERT +
+      " (It reverts = the router boots back.) turn_on_router ends it early. One at a time (409 already_off).",
+    method: "POST",
+    path: "/power",
+    input: {
+      boot_s: z
+        .number()
+        .min(0)
+        .max(120)
+        .optional()
+        .describe("Boot time after the off time, 0-120 s (default 30): LAN back first, internet last. 0 = all back at once."),
+      ...durationArgs,
+      ...labelArg,
+    },
+    fixedBody: { state: "off" },
+    impairing: true,
+    contract: "openapi",
+    summarize: (d, a) => genericRule(`Router turned off${a.boot_s !== undefined ? `, ${a.boot_s} s boot` : ""}`)(d, a),
+  },
+  {
+    name: "turn_on_router",
+    title: "Turn the router back on",
+    description: "End a turn_off_router at once: everything is back within 2 s, without the boot. Safe if it isn't off.",
+    method: "POST",
+    path: "/power",
+    input: {},
+    fixedBody: { state: "on" },
+    contract: "openapi",
+    summarize: (d) => (d?.removed ? `Router back on (rule ${d.removed} removed).` : "The router was not turned off; nothing changed."),
   },
   {
     name: "list_scenarios",
@@ -454,11 +767,96 @@ export const TOOLS: ToolDef[] = [
       "cleans up. May not be available on this router version yet.",
     method: "POST",
     path: "/scenarios/{name}/run",
-    input: { name: z.string().min(1).describe("Scenario name from list_scenarios.") },
+    input: {
+      name: z.string().min(1).describe("Scenario name from list_scenarios."),
+      params: z
+        .record(z.string(), z.string().max(253))
+        .optional()
+        .describe("A value for each param the scenario declares, e.g. {\"dest\": \"api.example.com\"} for backend_down."),
+      devices: devicesArg,
+      ...labelArg,
+    },
+    pathArgs: ["name"],
+    bodyMap: { devices: "target.devices" },
+    pending: true,
+    contract: "openapi",
+    summarize: (d, a) => {
+      const sc = d?.scenario ?? {};
+      return `Started scenario ${a.name}: step ${sc.step ?? 1} of ${sc.steps ?? "?"}${sc.ends_at ? `, ends ${clockUtc(sc.ends_at)}` : ""}.${notes(d)}`;
+    },
+  },
+  {
+    name: "get_scenario",
+    title: "Show one scenario",
+    description: "One scenario's steps (action, body, hold_s, note), params and total length. Read-only.",
+    method: "GET",
+    path: "/scenarios/{name}",
+    input: { name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,31}$/).describe("Scenario name from list_scenarios.") },
+    pathArgs: ["name"],
+    readOnly: true,
+    pending: true,
+    contract: "openapi",
+    summarize: (d, a) => {
+      const st: Obj[] = Array.isArray(d?.scenario?.steps) ? d.scenario.steps : [];
+      return [`Scenario ${a.name} (${d?.scenario?.total_s ?? "?"} s, ${st.length} steps):`,
+        ...st.map((x, i) => `${i + 1}. ${x.action} ${x.body ? JSON.stringify(x.body) : ""} for ${x.hold_s} s${x.optional ? " (optional)" : ""}${x.note ? ` - ${x.note}` : ""}`)].join("\n");
+    },
+  },
+  {
+    name: "save_scenario",
+    title: "Save a custom scenario",
+    description:
+      "Create or replace a custom scenario: an ordered list of steps, each running one action for hold_s seconds. " +
+      "Actions: conditions, outage, block, dns, dhcp_rotate, uplink, power, wifi_kick, wifi_txpower, wifi_restart (body = " +
+      "that endpoint's request body, as for apply_preset/set_conditions, start_outage, block_host, break_dns, " +
+      "rotate_ips (target.devices), switch_uplink, turn_off_router (state off), kick_wifi_client, set_wifi_txpower, " +
+      "restart_wifi), plus wait, clear, remove ({\"step\": N}) and reset. No hold in bodies. optional: true skips a step " +
+      "that fails instead of stopping. Bodies are checked now (power and wifi_* when they run). Saved across reboots; " +
+      "changes no network behaviour until run_scenario.",
+    method: "PUT",
+    path: "/scenarios/{name}",
+    input: {
+      name: z
+        .string()
+        .regex(/^[a-z0-9][a-z0-9_-]{0,31}$/)
+        .describe("Scenario name: 1-32 characters, a-z 0-9 _ -; \"stop\" is reserved."),
+      description: z.string().max(200).optional().describe("What the scenario simulates (up to 200 characters)."),
+      params: z
+        .record(z.string(), z.object({ description: z.string().max(200).optional(), example: z.string().max(253) }).strict())
+        .optional()
+        .describe("Up to 8 run-time params used as ${name} in step bodies, each with an example value used to check the steps."),
+      steps: z
+        .array(
+          z
+            .object({
+              action: z.string().describe("Step action, e.g. conditions, outage, block, wait."),
+              body: z.record(z.string(), z.any()).optional().describe("The endpoint's request body."),
+              hold_s: z.number().min(1).max(3600).describe("How long the step lasts, 1-3600 s."),
+              note: z.string().max(100).optional().describe("Shown while the step runs."),
+              optional: z.boolean().optional().describe("true: skip the step if it fails when it runs."),
+            })
+            .strict(),
+        )
+        .min(1)
+        .max(64)
+        .describe("1-64 steps in order; hold times add up to at most 14400 s."),
+    },
     pathArgs: ["name"],
     pending: true,
     contract: "openapi",
-    summarize: (d, a) => `Started scenario ${a.name}.${notes(d)}`,
+    summarize: (d, a) => `Saved scenario ${d?.name ?? a.name} (${d?.scenario?.total_s ?? "?"} s). Run it with run_scenario.${notes(d)}`,
+  },
+  {
+    name: "delete_scenario",
+    title: "Delete a custom scenario",
+    description: "Delete a custom scenario. Built-in scenarios can't be deleted (409). A running scenario keeps running.",
+    method: "DELETE",
+    path: "/scenarios/{name}",
+    input: { name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,31}$/).describe("Custom scenario name.") },
+    pathArgs: ["name"],
+    pending: true,
+    contract: "openapi",
+    summarize: (d, a) => `Deleted scenario ${d?.deleted ?? a.name}.`,
   },
   {
     name: "stop_scenario",
@@ -569,6 +967,17 @@ export const TOOLS: ToolDef[] = [
     contract: "openapi",
     summarize: (d) => `Named ${d?.mac} "${d?.name}".`,
   },
+  {
+    name: "forget_device_name",
+    title: "Remove a device's name",
+    description: "Remove the readable name given to a device with name_device (404 if it has none). Changes no network behaviour.",
+    method: "DELETE",
+    path: "/devices/{mac}",
+    input: { mac: macArg },
+    pathArgs: ["mac"],
+    contract: "openapi",
+    summarize: (d, a) => `Removed the name of ${d?.mac ?? a.mac}.`,
+  },
 
   // ---- DHCP (contract "dhcp": being added to the API by another agent; see the header) -----------------
   {
@@ -662,7 +1071,7 @@ export function buildRequest(t: ToolDef, args: Obj) {
   for (const p of t.pathArgs ?? []) path = path.replace(`{${p}}`, encodeURIComponent(String(args[p])));
   const query: Record<string, string | undefined> = {};
   for (const q of t.queryArgs ?? []) if (args[q] !== undefined && args[q] !== null) query[q] = String(args[q]);
-  const body: Obj = {};
+  const body: Obj = { ...(t.fixedBody ?? {}) };
   for (const k of bodyArgs(t)) {
     const v = args[k];
     if (v === undefined || v === null) continue; // the router rejects unknown fields; never send nulls

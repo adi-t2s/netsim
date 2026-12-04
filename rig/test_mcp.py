@@ -32,6 +32,7 @@ from urllib.parse import quote
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_openapi import api, token  # noqa: E402
+from test_acceptance import dx  # noqa: E402
 from test_panel import require_rig  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -184,10 +185,13 @@ class McpRoundTrip(unittest.TestCase):
     # ---- tests -----------------------------------------------------------------------------------------
 
     def test_01_tools_list(self):
-        expected = {"get_status", "list_devices", "list_presets", "apply_preset", "set_conditions", "start_outage",
-                    "block_host", "break_dns", "switch_uplink", "kick_wifi_client", "run_scenario", "stop_scenario",
-                    "remove_rule", "reset_network", "get_event_log", "extend_rule", "list_scenarios", "name_device",
-                    "get_dhcp", "rotate_ips", "reserve_ip", "remove_reservation"}
+        expected = {"get_overview", "get_status", "list_devices", "recent_lookups", "clear_lookups", "list_presets",
+                    "save_preset", "delete_preset", "apply_preset", "set_conditions", "start_outage", "block_host",
+                    "break_dns", "switch_uplink", "get_uplink", "modem_action", "restore_uplink", "kick_wifi_client",
+                    "get_wifi", "set_wifi_txpower", "restart_wifi", "turn_off_router", "turn_on_router", "run_scenario",
+                    "stop_scenario", "get_scenario", "save_scenario", "delete_scenario", "remove_rule", "reset_network",
+                    "get_event_log", "extend_rule", "list_scenarios", "name_device", "forget_device_name", "get_dhcp",
+                    "rotate_ips", "reserve_ip", "remove_reservation"}
         self.assertEqual(set(self.tools), expected)
         for name in ("apply_preset", "set_conditions", "start_outage", "block_host"):
             self.assertIn("duration_s", self.tools[name]["inputSchema"]["required"], name)
@@ -243,12 +247,39 @@ class McpRoundTrip(unittest.TestCase):
         # The API stays reachable during an outage (S1), so the MCP server keeps working.
         self.ok("get_status")
 
+    def test_05b_large_packets(self):
+        text, data = self.ok("start_outage", {"mode": "large_packets", "max_bytes": 1200, "devices": [CLIENT_A],
+                                              "duration_s": 30})
+        self.assertIn("packets over 1200 bytes dropped", text)
+        r = self.rule(data["id"])
+        self.assertEqual((r["kind"], r["mode"], r["params"]["max_bytes"]), ("outage", "large_packets", 1200))
+
     def test_06_block_host(self):
         text, data = self.ok("block_host", {"dest": "10.0.0.11", "port": 80, "proto": "tcp", "mode": "refuse",
                                             "devices": [CLIENT_A], "duration_s": 30})
         self.assertTrue(text.startswith("Blocked 10.0.0.11:80/tcp (refuse) for 192.168.8.10 for 30 s."), text)
         r = self.rule(data["id"])
         self.assertEqual((r["kind"], r["mode"], r["source"]), ("block", "refuse", "mcp"))
+
+    def test_06b_block_host_on_and_off(self):
+        text, data = self.ok("block_host", {"dest": "10.0.0.11", "mode": "refuse", "down_s": 3, "up_s": 4,
+                                            "duration_s": 30})
+        self.assertIn("on and off: 3 s blocked, 4 s reachable", text)
+        r = self.rule(data["id"])
+        self.assertEqual((r["params"]["down_s"], r["params"]["up_s"], r["phase"]), (3, 4, "down"))
+
+    def test_06c_recent_lookups(self):
+        api("DELETE", "/lookups")
+        name = f"mcp{int(time.time() * 1000) % 10**9}.netsim.lab"
+        deadline = time.time() + 10
+        while True:
+            dx("client-a", f"dig +time=2 +tries=1 @192.168.8.1 {name}")
+            text, data = self.ok("recent_lookups", {"device": self.mac} if self.mac else {})
+            if name in text or time.time() > deadline:
+                break
+            time.sleep(1)
+        self.assertIn(name, text)
+        self.assertTrue(data["enabled"], data)
 
     def test_07_bad_input_passthrough(self):
         err, text, data = self.call("apply_preset", {"preset": "no_such_preset", "duration_s": 10})
@@ -304,6 +335,48 @@ class McpRoundTrip(unittest.TestCase):
             err, _, _ = self.pending_ok("reserve_ip", {"mac": self.mac, "ip": CLIENT_A, "name": "mcp test"})
             if not err:
                 self.pending_ok("remove_reservation", {"mac": self.mac})
+
+    def test_12_config_tools_round_trip(self):
+        text, _ = self.ok("get_overview")
+        self.assertIn("WORKED EXAMPLES", text)
+        # Presets: save, apply, delete.
+        self.ok("save_preset", {"name": "mcp_test", "latency_ms": 40, "loss_pct": 1, "description": "from MCP"})
+        _, data = self.ok("apply_preset", {"preset": "mcp_test", "devices": [CLIENT_A], "duration_s": 20})
+        self.assertEqual(self.rule(data["id"])["preset"], "mcp_test")
+        self.ok("reset_network")
+        self.ok("delete_preset", {"name": "mcp_test"})
+        self.assertNotIn("mcp_test", api("GET", "/presets")[1]["presets"])
+        # Scenarios: save, show, run with a param and target, stop, delete.
+        self.ok("save_scenario", {"name": "mcp_sc", "description": "from MCP", "params": {"dest": {"example": "10.0.0.11"}},
+                                  "steps": [{"action": "block", "body": {"dest": "${dest}", "mode": "refuse"}, "hold_s": 20},
+                                            {"action": "wait", "hold_s": 2, "optional": True}]})
+        text, _ = self.ok("get_scenario", {"name": "mcp_sc"})
+        self.assertIn("1. block", text)
+        text, data = self.ok("run_scenario", {"name": "mcp_sc", "params": {"dest": "10.0.0.11"}, "devices": [CLIENT_A],
+                                              "label": "mcp scenario"})
+        self.assertTrue(text.startswith("Started scenario mcp_sc: step 1 of 2"), text)
+        r = api("GET", "/rules")[1]["rules"][0]
+        self.assertEqual((r["kind"], r["target"]["devices"], r["label"]), ("block", [CLIENT_A], "mcp scenario"))
+        self.ok("stop_scenario")
+        self.ok("delete_scenario", {"name": "mcp_sc"})
+        # Device names: set and forget.
+        if self.mac:
+            self.ok("name_device", {"mac": self.mac, "name": "mcp name"})
+            self.ok("forget_device_name", {"mac": self.mac})
+        # Lookups.
+        text, _ = self.ok("clear_lookups")
+        self.assertIn("cleared", text)
+        # Router-wide tools: the rig has no Wi-Fi or modem, and the MCP server here is not a LAN device, so these
+        # may be refused (4xx) but never with a body the router rejects.
+        self.ok("turn_on_router")
+        for name, args in [("get_wifi", {}), ("get_uplink", {}), ("restart_wifi", {}),
+                           ("set_wifi_txpower", {"dbm": 10, "duration_s": 10}),
+                           ("modem_action", {"action": "modem_mode", "mode": "3g", "duration_s": 10}),
+                           ("restore_uplink", {"uplink": "all"}),
+                           ("turn_off_router", {"duration_s": 5, "boot_s": 0})]:
+            with self.subTest(tool=name):
+                self.pending_ok(name, args)
+        self.ok("reset_network")
 
 
 if __name__ == "__main__":

@@ -15,7 +15,7 @@ test:
 		NETSIM_REQUIRE_RIG=1 python3 rig/test_openapi.py -v || rc=1; \
 		( cd mcp && { [ -d node_modules ] || npm ci --silent; } && npm run --silent build ) || rc=1; \
 		NETSIM_REQUIRE_RIG=1 python3 rig/test_mcp.py -v || rc=1; \
-		for t in link_options login scenarios phase3_net power wifi uplink; do \
+		for t in link_options login scenarios phase3_net lookups power wifi uplink; do \
 			echo ">> rig/test_$$t.py"; ( cd rig && python3 test_$$t.py -v ) || rc=1; done; \
 	fi; \
 	[ -n "$(KEEP)" ] || rig/rig.sh down; \

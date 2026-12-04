@@ -114,6 +114,17 @@ def log_mark():
     return mark
 
 
+def since_mark(mark):
+    """Router log lines after the marker, plus netsim's runtime dnsmasq files (for failure messages)."""
+    _, out = dx("router", "logread")
+    i = out.rfind(mark)
+    _, files = dx("router", "ls -l --full-time /tmp/dnsmasq*.d/; cat /tmp/dnsmasq*.d/netsim/hosts; date; cat /proc/uptime; "
+                            "for p in /proc/[0-9]*; do case \"$(tr '\\0' ' ' < $p/cmdline 2>/dev/null)\" in "
+                            "/usr/sbin/dnsmasq*) echo dnsmasq ${p#/proc/} start_ticks $(cut -d' ' -f22 $p/stat);; esac; done; "
+                            "logread | grep -E 'netsim|dnsmasq.*(started|exiting)|jail' | tail -40")
+    return (out[i:] if i >= 0 else "MARK LOST\n" + out[-3000:]) + "\n--\n" + files
+
+
 def hosts_read_since(mark):
     """Has dnsmasq (re)read netsim's hosts file since the marker was logged?"""
     _, out = dx("router", "logread")
@@ -126,7 +137,7 @@ def rotate(test, body):
     restarts dnsmasq in the background)."""
     n0 = log_mark()
     d = test.apply("/dhcp/rotate", body)
-    test.assertTrue(wait_for(lambda: hosts_read_since(n0), 15, 0.5), "dnsmasq did not load the rotation entries")
+    test.assertTrue(wait_for(lambda: hosts_read_since(n0), 15, 0.5), "dnsmasq did not load the rotation entries:\n" + since_mark(n0))
     return d
 
 
@@ -488,7 +499,7 @@ class T24Rotation(Base):
         new = d["applied"]["assignments"][mac]
         self.assertNotEqual(new, ip0)
         self.assertTrue(in_pool(new), new)
-        self.assertTrue(wait_for(lambda: hosts_read_since(n0), 15, 0.5), "dnsmasq did not load the entries")
+        self.assertTrue(wait_for(lambda: hosts_read_since(n0), 15, 0.5), "dnsmasq did not load the entries:\n" + since_mark(n0))
         active, hosts = dnsmasq_runtime()
         self.assertTrue(active and snippet_present())
         self.assertIn(f"{mac},{new},2m", hosts)
@@ -545,7 +556,7 @@ class T24Rotation(Base):
         self.apply("/dhcp/rotate", {"target": {"devices": [c_mac()]}, "duration_s": 120})
         worst, n = watch_router_dns(6)
         self.assertLessEqual(worst, 1.5, f"router DNS failed for {worst:.1f} s after the rotation started ({n} lookups)")
-        self.assertTrue(wait_for(lambda: hosts_read_since(n0), 10, 0.5), "dnsmasq did not load the rotation entries")
+        self.assertTrue(wait_for(lambda: hosts_read_since(n0), 10, 0.5), "dnsmasq did not load the rotation entries:\n" + since_mark(n0))
         self.assertNotEqual(dnsmasq_pid(), pid0, "dnsmasq was not restarted to load the snippet")
         self.assertTrue(snippet_present())
         # Later rotations (after reset, too) need no restart: SIGHUP re-reads the hosts file.

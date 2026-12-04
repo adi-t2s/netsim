@@ -807,5 +807,141 @@ class T09Phase2(Base):
         self.assertLess(time.time() - t_cut, 40)
 
 
+def ping_df(node, dst, size, count=3):
+    """Pings of `size` payload bytes (IP packet = size + 28) with Don't Fragment set. Returns replies received."""
+    _, out = dx(node, f"ping -n -c {count} -i 0.2 -W 1 -M do -s {size} {dst}", timeout=30)
+    return len(re.findall(r"time=", out))
+
+
+def wait_phase(rule_id, phase, timeout):
+    """Wait until the rule is in `phase`; returns the rule view."""
+    t = time.time()
+    while time.time() - t < timeout:
+        r = rule_view(rule_id)
+        if r and r["phase"] == phase:
+            return r
+        time.sleep(0.2)
+    raise AssertionError(f"rule {rule_id} not in phase {phase} within {timeout} s: {rule_view(rule_id)}")
+
+
+class T30LargePackets(Base):
+    """POST /outage mode large_packets: packets over max_bytes vanish (path-MTU black hole)."""
+
+    def test_baseline_big_packets_pass(self):
+        self.assertEqual(ping_df("client-a", X, 1450), 3, "the rig path should carry 1478-byte packets")
+
+    def test_default_1400_boundary(self):
+        d = self.apply("/outage", {"mode": "large_packets", "duration_s": 60})
+        self.assertEqual(rule_view(d["id"])["params"], {"max_bytes": 1400})
+        self.assertEqual(rule_view(d["id"])["mode"], "large_packets")
+        self.assertEqual(ping_df("client-a", X, 1200), 3, "small packets must pass")
+        self.assertEqual(ping_df("client-a", X, 1372), 3, "a 1400-byte packet must pass")
+        self.assertEqual(ping_df("client-a", X, 1373), 0, "a 1401-byte packet must be dropped")
+        self.assertEqual(ping_df("client-a", X, 1450), 0, "a 1478-byte packet must be dropped")
+        _, st = api("GET", "/status")
+        self.assertGreater(st["rules"][0]["counters"]["nft_packets"], 0)
+
+    def test_small_requests_work_big_transfers_stall(self):
+        self.apply("/outage", {"mode": "large_packets", "max_bytes": 1200, "duration_s": 60})
+        self.assertEqual(ping_df("client-a", X, 1100), 3)
+        self.assertEqual(ping_df("client-a", X, 1300), 0)
+        rc, out = dx("client-a", f"curl -s -m 5 http://{X}/index.html")
+        self.assertEqual((rc, out.strip()), (0, "ok"), "a small request must work")
+        # Download: the server's full-size segments vanish, so the transfer stalls (curl times out).
+        rc, out = dx("client-a", f"curl -s -m 5 -o /dev/null -w '%{{size_download}}' http://{X}/big.bin")
+        self.assertEqual(rc, 28, f"big download did not stall: rc {rc}, {out} bytes")
+        self.assertLess(int(out.strip() or 0), 1_000_000, out)
+        # Upload: the client's own full-size segments vanish too (iperf3's control messages are small and work;
+        # its data stream stalls, so it either times out or receives next to nothing).
+        rc, out = dx("client-a", f"timeout 20 iperf3 -c {X} -t 3 -J", timeout=60)
+        rate = None
+        try:
+            j, _ = json.JSONDecoder().raw_decode(out[out.index("{"):])
+            rate = j["end"]["sum_received"]["bits_per_second"] / 1000.0
+        except (ValueError, KeyError):
+            pass
+        self.assertTrue(rc != 0 or (rate is not None and rate < 100), f"big upload did not stall: rc {rc}, {rate} kbit/s")
+        # Name lookups through the router are not affected; nor is the API (S1), whose answer is > 1200 bytes.
+        self.assertEqual(dx("client-a", "dig +time=2 +tries=1 @192.168.8.1 x.netsim.lab | grep -c 'status: NOERROR'")[1].strip(), "1")
+        code, st = api("GET", "/status")
+        self.assertEqual(code, 200)
+        self.assertGreater(len(json.dumps(st)), 1200)
+
+    def test_per_device_and_revert(self):
+        self.apply("/outage", {"mode": "large_packets", "target": {"devices": [A]}, "duration_s": 3})
+        t0 = time.time()
+        self.assertEqual(ping_df("client-a", X, 1450, 2), 0)
+        self.assertEqual(ping_df("client-b", X, 1450, 2), 2, "client-b is not targeted")
+        time.sleep(max(0, 3 + 2 - (time.time() - t0)))
+        self.assertEqual(api("GET", "/rules")[1]["rules"], [])
+        self.assertEqual(ping_df("client-a", X, 1450, 2), 2, "not reverted")
+
+    def test_validation(self):
+        for body, field in [({"mode": "large_packets", "max_bytes": "big"}, "max_bytes"),
+                            ({"mode": "drop", "max_bytes": 1200}, "max_bytes"),
+                            ({"mode": "large_packets", "down_s": 5}, "down_s")]:
+            code, e = api("POST", "/outage", body)
+            self.assertEqual(code, 400, f"{body} -> {e}")
+            self.assertEqual(e["error"]["field"], field, e)
+        self.assertEqual(api("GET", "/rules")[1]["rules"], [])
+        for given, got in ((100, 576), (9000, 1480)):
+            d = self.apply("/outage", {"mode": "large_packets", "max_bytes": given, "duration_s": 30})
+            self.assertIn("max_bytes", d["clamped"])
+            self.assertEqual(rule_view(d["id"])["params"]["max_bytes"], got)
+            api("POST", "/reset")
+
+
+class T31BlockOnOff(Base):
+    """POST /block with down_s and up_s: blocked, reachable, blocked... starting blocked."""
+
+    def test_validation(self):
+        for body, field in [({"dest": X, "down_s": 3}, "up_s"),
+                            ({"dest": X, "up_s": 3}, "down_s"),
+                            ({"dest": X, "mode": "kill_established", "down_s": 3, "up_s": 3}, "down_s"),
+                            ({"dest": X, "down_s": "3", "up_s": 3}, "down_s")]:
+            code, e = api("POST", "/block", body)
+            self.assertEqual(code, 400, f"{body} -> {e}")
+            self.assertEqual(e["error"]["field"], field, e)
+        self.assertEqual(api("GET", "/rules")[1]["rules"], [])
+        d = self.apply("/block", {"dest": X, "down_s": 0, "up_s": 99999, "duration_s": 30})
+        self.assertEqual(sorted(d["clamped"]), ["down_s", "up_s"])
+        r = rule_view(d["id"])
+        self.assertEqual((r["params"]["down_s"], r["params"]["up_s"]), (1, 3600))
+
+    def test_on_and_off(self):
+        d = self.apply("/block", {"dest": X, "mode": "refuse", "down_s": 3, "up_s": 3, "duration_s": 30,
+                                  "label": "flaky backend"})
+        r = rule_view(d["id"])
+        self.assertEqual((r["kind"], r["mode"], r["phase"]), ("block", "refuse", "down"))
+        self.assertEqual((r["params"]["down_s"], r["params"]["up_s"]), (3, 3))
+        self.assertTrue(0 < r["phase_remaining_s"] <= 3, r)
+        for cycle in range(2):
+            # Blocked: refused at once. Other destinations always work.
+            self.assertEqual(dx("client-a", f"curl -s -m 2 -o /dev/null http://{X}/")[0], 7, f"cycle {cycle}: not blocked")
+            self.assertEqual(dx("client-a", f"curl -s -m 2 -o /dev/null http://{Y}/")[0], 0)
+            r = wait_phase(d["id"], "up", 5)
+            self.assertEqual(dx("client-a", f"curl -s -m 2 -o /dev/null http://{X}/")[0], 0, f"cycle {cycle}: not reachable")
+            wait_phase(d["id"], "down", 5)
+        phases = [e for e in log_events("outage.phase") if e["rule"] == d["id"]]
+        self.assertGreaterEqual(len(phases), 3, phases)
+        self.assertEqual({e["mode"] for e in phases}, {"refuse"})
+        self.assertEqual([e["phase"] for e in phases[:3]], ["up", "down", "up"])
+        # The API is never blocked (S1), whatever the phase.
+        self.assertEqual(api("GET", "/status")[0], 200)
+
+    def test_blackhole_per_device_and_patch(self):
+        d = self.apply("/block", {"dest": X, "down_s": 2, "up_s": 30, "target": {"devices": [A]}, "duration_s": 20})
+        self.assertEqual(dx("client-a", f"curl -s -m 2 -o /dev/null http://{X}/")[0], 28)
+        self.assertEqual(dx("client-b", f"curl -s -m 2 -o /dev/null http://{X}/")[0], 0)
+        wait_phase(d["id"], "up", 5)
+        self.assertEqual(dx("client-a", f"curl -s -m 2 -o /dev/null http://{X}/")[0], 0)
+        # Extending the rule keeps the cycle going.
+        code, _ = api("PATCH", f"/rules/{d['id']}", {"duration_s": 60})
+        self.assertEqual(code, 200)
+        r = rule_view(d["id"])
+        self.assertEqual(r["phase"], "up")
+        self.assertGreater(r["phase_remaining_s"], 20)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

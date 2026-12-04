@@ -78,7 +78,7 @@ request. The value shows as `source` in rule views and log events. If you leave 
 **Errors**
 
 ```json
-{ "error": { "code": "invalid_value", "message": "mode must be one of: drop, flap, brownout, random", "field": "mode" } }
+{ "error": { "code": "invalid_value", "message": "mode must be one of: drop, flap, brownout, random, large_packets", "field": "mode" } }
 ```
 
 `field` names the request field at fault, as a path (`target.devices[0]`), when there is one; otherwise it is
@@ -135,11 +135,12 @@ These are deliberate decisions. They are also checked by the acceptance tests in
 | `GET /status` | Full active state, timers, kernel counters | 1 |
 | `GET /devices` | Devices on the LAN | 1 |
 | `PUT /devices/{mac}` / `DELETE /devices/{mac}` | Name a device / remove its name | 2 |
+| `GET /lookups`, `DELETE /lookups` | [Names each device looked up](#get-lookups) lately / forget them | 4 |
 | `GET /presets` | All presets | 1 |
 | `GET /presets/{name}` / `PUT /presets/{name}` / `DELETE /presets/{name}` | One preset; create, edit, delete custom presets | 1 |
 | `POST /conditions` | Latency, jitter, loss, bandwidth, corruption… (F1–F5) | 1 |
-| `POST /outage` | Drop, flap, brownout, random outages (F6–F9) | 1 |
-| `POST /block` | Block a destination or cut its connections (F10–F11) | 1 (+ `repeat_every_s` in 2) |
+| `POST /outage` | Drop, flap, brownout, random outages (F6–F9); large packets dropped (path-MTU black hole) | 1 (+ `large_packets` in 4) |
+| `POST /block` | Block a destination or cut its connections (F10–F11), steadily or on and off | 1 (+ `repeat_every_s` in 2, `down_s`/`up_s` in 4) |
 | `GET /rules` | Active rules | 1 |
 | `PATCH /rules/{id}` | Extend a rule or hold it | 2 |
 | `DELETE /rules/{id}` | Remove one rule | 1 |
@@ -265,6 +266,65 @@ curl -s -X DELETE -H "Authorization: Bearer $TOKEN" $NETSIM/devices/a4:83:e7:12:
 { "mac": "a4:83:e7:12:34:56", "name": null }
 ```
 
+### `GET /lookups`
+
+Recent lookups: the names each LAN device looked up through the router lately, so you can see which backends
+an app talks to and block one (`POST /block` with `dest` set to the name) without knowing its address first.
+Devices are newest first (by their last lookup), and so are each device's names. Add `device=<mac>` to get one
+device only (`400` if it isn't a MAC address).
+
+```sh
+curl -s -H "Authorization: Bearer $TOKEN" "$NETSIM/lookups?device=a4:83:e7:12:34:56"
+```
+```json
+{ "enabled": true,
+  "note": "Names each device looked up through the router. Devices that use their own encrypted DNS do not show.",
+  "devices": [
+    { "mac": "a4:83:e7:12:34:56", "ip": "192.168.1.120", "name": "Rider phone", "last_seen": "2026-12-04T14:30:12.000Z",
+      "lookups": [
+        { "name": "api.example.com", "count": 14, "bytes": 1843200, "first_seen": "2026-12-04T14:21:40.000Z", "last_seen": "2026-12-04T14:30:12.000Z" },
+        { "name": "cdn.example.net", "count": 3, "bytes": 52311, "first_seen": "2026-12-04T14:22:01.000Z", "last_seen": "2026-12-04T14:29:55.000Z" } ] }
+  ] }
+```
+
+| Field | Notes |
+| --- | --- |
+| `enabled` | false when turned off with `option lookups '0'` in `/etc/config/netsim` (default `'1'`); `devices` is then empty |
+| `note` | What the list covers, or how to turn it on |
+| `devices[].mac` | The device's MAC (from ARP or the DHCP leases); null if netsim doesn't know it, then `ip` identifies it |
+| `devices[].ip`, `name`, `last_seen` | Its address at its last lookup, its [name](#put-devicesmac) if it has one, and when it last looked something up |
+| `lookups[]` | `name`, `count` (lookups seen), `bytes`, `first_seen`, `last_seen` |
+| `lookups[].bytes` | Approximate data in both directions on the device's connections to the addresses this name gave it, counted from conntrack since netsim first saw the name. When names share an address (CDNs), the data goes to the name looked up most recently. A connection is counted in full once its address is known, so one opened before the lookup counts too. Sort by it to find the backends the app really uses |
+
+How it works: netsim turns on dnsmasq's query logging with a runtime snippet, `netsim-lookups.conf` in
+dnsmasq's runtime conf-dir (`/tmp/dnsmasq*.d/`; `log-queries=extra`, which ties each answer to its query, `log-facility=/var/run/dnsmasq/netsim-lookups.log`), so
+nothing in `/etc/config` changes (S11) and a reboot undoes it. The controller reads and empties that file every
+3 s and keeps the names in RAM only (S5): the last 40 names per device, for up to 64 devices (the device heard
+from least recently is forgotten first). dnsmasq's other messages (DHCP and so on) are passed on to the system
+log, so `logread` still shows them. Reverse lookups (`*.in-addr.arpa`) and local names (`*.lan`, `*.local`,
+`*.home.arpa`, names without a dot) are left out. `netsim-uninstall` removes the snippet and the log file and
+restarts dnsmasq (S7).
+
+Limits:
+
+- Devices that use their own encrypted DNS (DNS-over-HTTPS or DNS-over-TLS, e.g. Android's Private DNS or a
+  browser's secure DNS) don't show: their lookups never reach the router. `POST /dns` with `block_doh` makes most
+  of them fall back to the router's DNS.
+- While a [DNS fault](#post-dns) is active, its target devices' lookups go to netsim's fault responder instead of
+  dnsmasq and don't show.
+- Lookups are seen every 3 s, so a name shows up to about 3 s after the lookup.
+
+### `DELETE /lookups`
+
+Forgets every device's lookups (they're collected again from the next lookup on). Always succeeds.
+
+```sh
+curl -s -X DELETE -H "Authorization: Bearer $TOKEN" $NETSIM/lookups
+```
+```json
+{ "cleared": true }
+```
+
 ### `GET /presets`
 
 Built-in and custom presets, keyed by name. `builtin` tells you which is which. See [Presets](#presets).
@@ -379,6 +439,7 @@ Starts an outage. `mode` is required.
 | `flap` | Down for `down_s`, up for `up_s`, repeating. Starts down | `up_s`, `down_s` (both required, 1–3600) |
 | `random` | Drops of random length at random times | `min_s` (1–600, default 2), `max_s` (1–600, default 15), `avg_interval_s` (2–3600, default 60). `min_s` ≤ `max_s` |
 | `brownout` | Link stays up at a crawl (the `brownout` preset) | `preset` (default `brownout`), `overrides` |
+| `large_packets` | Packets bigger than `max_bytes` vanish, in both directions, without an error (a path-MTU black hole): pings, DNS and small requests work, but big downloads and uploads stall once full-size packets are sent | `max_bytes` (576–1480, default 1400, clamped): the largest IP packet, headers included, that still gets through |
 | `no_internet` | "Connected, no internet" (F13): devices keep their link, ARP and DHCP lease and can reach the router, but nothing is forwarded | `variant`: `default` (the router still answers DNS, so names resolve but connections fail), `no_dns` (DNS queries dropped too), `no_dhcp` (the router ignores the targets' DHCP requests, so a renewing device loses its lease; a deliberate exception to S2) |
 
 Also takes `target`, `duration_s`, `hold` and `label`. For random outages, the gaps between drops are spread
@@ -400,6 +461,12 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" \
 Cut one device off completely: `{"mode":"drop","target":{"devices":["a4:83:e7:12:34:56"]},"duration_s":60}`.
 Random outages: `{"mode":"random","min_s":2,"max_s":10,"avg_interval_s":45,"duration_s":900}`.
 
+Large packets lost on the way (only packets over 1,200 bytes get through):
+`{"mode":"large_packets","max_bytes":1200,"target":{"devices":["192.168.1.120"]},"duration_s":300}`. `ping -s 1100`
+still answers and `ping -s 1300` doesn't (`-s` is the ICMP payload; the packet is 28 bytes more). The size
+counted is the IP packet's, headers included. ICMP "fragmentation needed" is never sent, which is the point:
+the sender gets no hint. DNS to the router is not affected (it isn't forwarded).
+
 For outages other than brownout, `applied` holds the outage parameters. It's `{}` for `drop`.
 
 ### `POST /block`
@@ -413,6 +480,7 @@ Blocks a destination, or cuts the connections already open to it.
 | `proto` | `tcp` \| `udp` \| `any` | Default `any` |
 | `mode` | `blackhole` \| `refuse` \| `kill_established` | Default `blackhole` |
 | `repeat_every_s` | integer | 5–3600 (clamped), `kill_established` only (`400` with another mode). Cut again every N s |
+| `down_s`, `up_s` | integer | 1–3600 (clamped). On and off: blocked for `down_s`, then reachable for `up_s`, repeating; starts blocked. Both or neither (`400 missing_field`); `blackhole` and `refuse` only (`400` with `kill_established`) |
 | `target` | object | `{"devices": [...]}` only. The destination goes in `dest`, not `target.dest` |
 | `duration_s`, `hold`, `label` | | As for `/conditions` |
 
@@ -422,6 +490,11 @@ Blocks a destination, or cuts the connections already open to it.
   connections work. With `repeat_every_s`, the controller cuts the target's open connections again every N
   seconds until the rule expires. Each repeat that cuts at least one connection is logged as `block.cut` with
   `flows_marked`.
+
+On and off (`down_s` and `up_s`): a backend that keeps going away and coming back. The rule view shows `phase`
+(`down` = blocked, `up` = reachable) and `phase_remaining_s`; `params` has `down_s` and `up_s`. Each switch is
+logged as `outage.phase` with `mode` set to the block mode. Refuse `api.example.com` for 10 s every 40 s:
+`{"dest":"api.example.com","mode":"refuse","down_s":10,"up_s":30,"duration_s":600}`.
 
 ```sh
 curl -s -X POST -H "Authorization: Bearer $TOKEN" \
@@ -762,7 +835,8 @@ MAC from ARP or the DHCP leases, then whether hostapd lists it as a Wi-Fi client
   TL-MR6400's 20 dBm: a device a room or two away may lose the link).
 
 Send these from a device on a LAN cable. Wired requesters and requesters netsim can't identify as Wi-Fi clients are
-allowed. Scenario steps (no requester) are not checked.
+allowed. A kick of `"all"` skips the requester instead of refusing. A running scenario's steps act as the
+client that started it, so the same checks apply to them (and a refused step fails, or is skipped if `optional`).
 
 | Undone by | kick ban | txpower | restart / Wi-Fi down |
 | --- | --- | --- | --- |
@@ -802,13 +876,18 @@ vanish and come back.
 
 | Field | | |
 | --- | --- | --- |
-| `mac` | required | The client's MAC address (`GET /wifi` → `clients`, or `GET /devices` → `connection: "wireless"`) |
+| `mac` | required | The client's MAC address (`GET /wifi` → `clients`, or `GET /devices` → `connection: "wireless"`), or `"all"`: every connected Wi-Fi client except the requester, once |
 | `repeat_every_s` | 5–3600 | Kick again every N s until `duration_s` ends: a rule (`kind: "wifi"`, `mode: "kick"`). Leave out to kick once |
 | `ban_s` | 0–60, default 0 | After each kick, hostapd refuses the device's reconnection for this long |
 | `reason` | 1–65535, default 3 | IEEE 802.11 reason code sent with the frames |
 | `duration_s`, `hold`, `label` | | As for other rules; repeated kicks only |
 
-Kick once: no rule, `id` is `null`, logged as `wifi.kick`. `404 not_associated` if the MAC isn't connected.
+Kick once: no rule, `id` is `null`, logged as `wifi.kick`. `404 not_associated` if the MAC isn't connected. The
+answer has `kicked` (the MAC) and `aps`.
+
+Kick everyone: `{"mac": "all"}` kicks every Wi-Fi client connected right now, once, except the device sending
+the request (S1). No rule; `repeat_every_s` with `"all"` is a `400`. The answer's `kicked` is the list of MACs
+kicked (possibly empty), and the `wifi.kick` event has `mac: "all"` and `kicked`.
 Repeated: a rule like any other (extend, remove, reset); the first kick is immediate, each later one is logged
 as `wifi.kick` with `associated` (false when the device was not connected at that moment). A repeated kick of a
 device that isn't connected right now is accepted with a `warning`.
@@ -950,10 +1029,11 @@ it lives in RAM only, so a reboot or controller restart ends it and leaves a cle
 
 | Field | Meaning |
 | --- | --- |
-| `action` | `conditions`, `outage`, `block`, `dns`, `dhcp_rotate` run that endpoint (`POST /conditions`, `/outage`, `/block`, `/dns`, `/dhcp/rotate`) with `body` as the request body. `wait` does nothing (the network stays as it is). `clear` removes the rules this scenario made so far. `remove` with `"body": {"step": N}` removes the rules step N made (steps are numbered from 1). `reset` resets the whole network, as `POST /reset`, and the scenario keeps going. |
+| `action` | `conditions`, `outage`, `block`, `dns`, `dhcp_rotate`, `uplink`, `power`, `wifi_kick`, `wifi_txpower`, `wifi_restart` run that endpoint (`POST /conditions`, `/outage`, `/block`, `/dns`, `/dhcp/rotate`, `/uplink`, `/power`, `/wifi/kick`, `/wifi/txpower`, `/wifi/restart`) with `body` as the request body. `wait` does nothing (the network stays as it is). `clear` removes the rules this scenario made so far. `remove` with `"body": {"step": N}` removes the rules step N made (steps are numbered from 1). `reset` resets the whole network, as `POST /reset`, and the scenario keeps going. |
 | `body` | The endpoint's own request body, checked by the endpoint's own validator. A string can contain `${name}` for a declared param. `hold` is not allowed. |
 | `hold_s` | How long the step lasts, 1–3600 s (clamped). The hold times add up to at most 14,400 s (4 h): the scenario's overall deadline. |
 | `note` | Optional text (up to 100 characters) shown in `GET /status` while the step runs. |
+| `optional` | `true`: if the step fails when it runs, it is skipped instead of stopping the scenario. Logged as `scenario.step` with `skipped: true` and the `error`; the scenario goes on with the next step after the step's `hold_s`. Default `false`. Use it for steps that need hardware a router may lack (Wi-Fi, a modem). |
 
 **Deadlines.** A step's rules last until the step ends. If its body gives `duration_s`, they can outlast
 the step, but never the scenario. When a scenario finishes, any of its rules still active are removed. Stopping it
@@ -962,7 +1042,8 @@ active).
 
 **Checks.** Every step body is validated by its endpoint's validator when the scenario is saved (each param's
 `example` is substituted) and again when it is run (the run's params are substituted), before anything is
-applied. The error names the field, such as `steps[1].body.mode` (step indexes in field paths count from 0).
+applied. Except: `power`, `wifi_kick`, `wifi_txpower` and `wifi_restart` steps act at once or depend on who
+started the run, so they are only checked when they run; so are `optional` steps. The error names the field, such as `steps[1].body.mode` (step indexes in field paths count from 0).
 If a step still fails while running (for example, when 64 rules are already active), the scenario stops and
 the network is reset.
 
@@ -1028,7 +1109,7 @@ curl -s -X PUT -H "Authorization: Bearer $TOKEN" $NETSIM/scenarios/checkout_drop
 A bad step is rejected with its field and nothing is saved:
 
 ```json
-{ "error": { "code": "invalid_value", "message": "step 2 (outage): mode must be one of: drop, flap, brownout, random", "field": "steps[1].body.mode" } }
+{ "error": { "code": "invalid_value", "message": "step 2 (outage): mode must be one of: drop, flap, brownout, random, large_packets", "field": "steps[1].body.mode" } }
 ```
 
 ### `DELETE /scenarios/{name}`
@@ -1050,8 +1131,12 @@ body is optional:
 
 - `params`: a string value for each param the scenario declares, e.g. `{"dest": "api.example.com"}`.
 - `target`: `{"devices": [...]}` (IPv4 or MAC addresses). Applies every step to these devices only. Destinations
-  belong in the steps or in params.
+  belong in the steps or in params. Not added to router-wide steps (`power`, `uplink`, `wifi_kick`,
+  `wifi_txpower`, `wifi_restart`), whose bodies are sent as written.
 - `label`: replaces the label of every rule the scenario makes.
+
+The run remembers the client that started it, and every step acts as if that client sent it: a `power` step
+keeps that device's panel reachable (S1), and a `wifi_kick` of `"all"` skips it.
 
 Only one scenario runs at a time: while one runs, this answers `409 scenario_running`. Stop it first. `404` if
 there is no such scenario. `400` if a param is missing or a step doesn't validate. Logged as `scenario.start`,
@@ -1139,6 +1224,8 @@ a destination.
 | `min_s`, `max_s` (random) | s | 1–600 | 2, 15 |
 | `avg_interval_s` (random) | s | 2–3600 | 60 |
 | `repeat_every_s` (block, kill_established) | s | 5–3600 | none (cut once) |
+| `down_s`, `up_s` (block, on and off) | s | 1–3600 | none (blocked all the time) |
+| `max_bytes` (large_packets) | bytes | 576–1480 | 1400 |
 
 ### Rule view
 
@@ -1148,7 +1235,7 @@ What `GET /status`, `GET /rules` and the panel show for each rule.
 | --- | --- |
 | `id` | `r-<n>` |
 | `kind` | `conditions`, `outage`, `block`, `dns`, `dhcp`, `wifi`, `uplink` or `power` |
-| `mode` | Outage or block mode (`no_internet` for F13), DNS mode for `dns` rules (`timeout`, `nxdomain`, `servfail`, `slow`), `rotate` for `dhcp` rules, `kick` or `txpower` for `wifi`, `select`, `kill`, `modem_restart` or `modem_mode` for `uplink`, `off` for `power`; null for conditions |
+| `mode` | Outage or block mode (`drop`, `flap`, `random`, `brownout`, `large_packets`, `no_internet` for F13; `blackhole`, `refuse`, `kill_established`), DNS mode for `dns` rules (`timeout`, `nxdomain`, `servfail`, `slow`), `rotate` for `dhcp` rules, `kick` or `txpower` for `wifi`, `select`, `kill`, `modem_restart` or `modem_mode` for `uplink`, `off` for `power`; null for conditions |
 | `source` | `api`, `panel` or `mcp` |
 | `label` | The label sent, or null |
 | `preset` | Preset name, or null |
@@ -1158,8 +1245,8 @@ What `GET /status`, `GET /rules` and the panel show for each rule.
 | `target` | `{devices: "all" \| [...], dest?}` |
 | `device_names` | Names of the target devices that have one, keyed by the IP or MAC in the target (`{"192.168.1.120": "Till 2"}`); null if none |
 | `applied` | Per-direction condition values (conditions and brownout) |
-| `params` | Outage or block parameters (`up_s`/`down_s`; `min_s`/`max_s`/`avg_interval_s`; `mode`/`dest`/`port`/`proto`/`repeat_every_s`) |
-| `phase`, `phase_remaining_s` | Flap and random outages: `up`/`down` and seconds left in it. Power: `off`, `boot_lan`, `boot_services` |
+| `params` | Outage or block parameters (`up_s`/`down_s`; `min_s`/`max_s`/`avg_interval_s`; `max_bytes`; `mode`/`dest`/`port`/`proto`/`repeat_every_s`/`down_s`/`up_s`) |
+| `phase`, `phase_remaining_s` | Flap and random outages, on-and-off blocks: `up`/`down` and seconds left in it. Power: `off`, `boot_lan`, `boot_services` |
 | `dest`, `resolved` | Block destination and the addresses a domain resolved to |
 | `unresolved_devices` | Target MACs that aren't on the network right now |
 | `counters` | The kernel's own counters for this rule (packets sent, dropped, delayed), so you can check it's working |
@@ -1191,7 +1278,7 @@ depend on the action:
 | --- | --- |
 | `controller.start` | `version`, `lan_dev`, `lan_ip`, `has_connmark` |
 | `conditions.apply`, `outage.start`, `block.start`, `dns.start`, `dhcp.rotate_start` | `rule`, `mode`, `preset`, `applied`, `params`, `target`, `dest`, `expires_at`, `flows_marked`, `label`, `device_names` |
-| `outage.phase` | `rule`, `mode`, `phase`, `until` |
+| `outage.phase` | `rule`, `mode`, `phase`, `until` (flap and random outages; on-and-off blocks, with the block's `mode`) |
 | `block.cut` | `rule`, `flows_marked`, `label`, `device_names` (repeating `kill_established`, only when at least one flow was cut) |
 | `rule.extend` | `rule`, `kind`, `mode`, `expires_at`, `hold`, `duration_s`, `label`, `device_names` |
 | `rule.remove`, `rule.expired` | `rule`, `label`, `device_names`; on expiry also `kind`, `mode` |
@@ -1205,11 +1292,11 @@ depend on the action:
 | `reset` | none |
 | `scenario.save`, `scenario.delete` | `name`; on save also `steps`, `total_s` |
 | `scenario.start` | `scenario`, `steps`, `total_s`, `ends_at`, `params`, `target`, `label` |
-| `scenario.step` | `scenario`, `step` (from 1), `steps`, `step_action`, `hold_s`, `note`, `label`, `body` (as sent to the endpoint), `rules` (ids made), `removed` (clear/remove), `error` (if it failed) |
+| `scenario.step` | `scenario`, `step` (from 1), `steps`, `step_action`, `hold_s`, `note`, `label`, `body` (as sent to the endpoint), `rules` (ids made), `removed` (clear/remove), `error` (if it failed), `skipped` (true: an `optional` step failed and the scenario went on) |
 | `scenario.finish` | `scenario`, `steps`, `duration_s`, `removed`, `label` |
 | `scenario.stop` | `scenario`, `step`, `steps`, `reason` (`stopped`, `reset` or `error`), `error`, `label` |
 | `wifi.kick_start` | as `conditions.apply` (repeated kick rule created) |
-| `wifi.kick` | `mac`, `aps`, `reason`, `ban_s`, `errors`, `label`; for a repeated kick `rule`, `associated`, `kicks` |
+| `wifi.kick` | `mac`, `aps`, `reason`, `ban_s`, `errors`, `label`; for a repeated kick `rule`, `associated`, `kicks`; for `mac: "all"` `kicked` (the MACs) instead of `aps` |
 | `wifi.txpower` | as `conditions.apply` (`applied`: `radio`, `phy`, `dbm`, `restore`, `reported_dbm`) |
 | `uplink.select`, `uplink.kill`, `uplink.modem_restart`, `uplink.modem_mode` | as `conditions.apply` (`params`: `uplink`, `down`; `how`; `radio_mode`, `uqmi_modes`, `restore_to`) |
 | `rule.replaced` | `rule`, `by`, `mode` (an uplink rule replaced by a newer one of the same kind) |

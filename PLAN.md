@@ -6,6 +6,9 @@ Status: **Phases 0, 1 and 2 done.** Acceptance, panel and OpenAPI tests pass on 
 The TL-MR6400 v7 is flashed with netsim built in and shaping is verified on it (see "Hardware check").
 Phase 2 is installed on the router (deploy.sh) and checked live: panel served, 3G applied and reset from the panel,
 +5 min, device names, 100 ms rule measured 101 ms, reset 0.75 s.
+Update 4 Dec 2026: Phase 3 and 4 features are built and deployed (Phases 0–4 on the router): "What it's talking to",
+partial DNS faults, automatic tests, MCP tool for every API operation, and a much simpler panel (see the Phase 3 and
+Phase 2 notes). Modem features and real cable/4G failover are still `hardware-pending` (needs a SIM and a WAN cable).
 
 ## 1. What changes because the router is a TL-MR6400 v7
 
@@ -234,10 +237,30 @@ localStorage (no separate login page); extend, device names and labels are in; r
 - Panel files: `router/www/index.html`, `router/www/app.js`, `router/www/style.css`; total under 150 KB (raised from 60 KB in Phase 3 for the DNS, scenario, DHCP and Phase 4 sections; netsim as a whole must stay under 1 MB);
   no external URLs (no CDN, fonts or images from elsewhere).
 
-**Not planned** (say if you want them): a separate login page with a password, multiple user accounts,
-charts of throughput over time, saving the active state across reboots (S5 forbids it).
+**Not planned** (say if you want them): multiple user accounts, charts of throughput over time, saving the active
+state across reboots (S5 forbids it). (A panel password login was added later, S9.)
 
-**Size budget:** panel under 150 KB total (HTML + CSS + JS), no fonts or images downloaded.
+**Size budget:** panel under 160 KiB total (HTML + CSS + JS), no fonts or images downloaded. Raised from 150 KiB on
+4 Dec 2026 (panel was at 154 KB). The cap is ours, to keep the panel fast from a slow router, and can be raised again.
+
+**Panel simplification, done 4 Dec 2026** (user's repeated request: keep the page short, common choices one tap, the rest folded away)
+- [x] **Quick start** at the top: five one-tap levels for all devices ("A bit slow" to "Barely working"), each a built-in
+      preset plus random drops, labelled "Quick start: <name>". Switching adds the new rules before removing the old.
+      Under it, **Automatic tests** cards (the `auto_*` scenarios) with a Stop.
+- [x] **Each device** is one line (name, IP, state, Quality, Drops, Internet switch, Options). Options holds rename, MAC and
+      Wi-Fi/Wired, cut open connections and "What it's talking to". Six devices show until "Show N more".
+- [x] Network quality: sliders under "Custom settings"; per-direction delay/jitter/loss and damaged packets under "More".
+- [x] Block an address/port moved under "Advanced" in Outages. Scenarios and Event log are collapsed.
+- [x] One-tap patterns that fill the fields in Scheduled drops, Outages (drop everything, offline 30 s / 2 min then back,
+      flaps, random drops, brownout, large data stuck) and Wi-Fi (kicks, signal levels).
+- [x] Simpler Block form (in "What it's talking to"): keep blocked / 10 s every minute / 30 s every 2 min. Time-out vs instant
+      failure is picked at random and never shown.
+- [x] IP addresses: one list of every device with a lease or reservation, one-tap Reserve (keeps the IP it has now),
+      Edit/Remove, search box and "Show N more" over six.
+- [x] Internet connection has **Switch automatically** (`auto_failover`, `auto_flipflop`, `auto_weak_backup`).
+- [x] Page uses the full window width, cards in two columns on wide screens (devices and IP addresses span both).
+- [x] Label box removed from the panel (nobody used it). The API and MCP keep `label`; Quick start still labels its rules.
+- [x] Panel size cap raised to 160 KiB.
 
 **Phase 3: MCP server, scenarios, DNS faults, DHCP control**
 - `netsim-mcp` (TypeScript, stdio), tools from spec section 6, generated from or checked against `openapi.yaml`.
@@ -260,6 +283,31 @@ charts of throughput over time, saving the active state across reboots (S5 forbi
   minutes, reservations list with add/edit/remove).
 - Rules aimed at a device by MAC follow it to its new IP: the controller re-resolves MAC targets when leases change.
 
+Phase 3 additions, done 4 Dec 2026
+- [x] **"What it's talking to"** (`GET /lookups`): dnsmasq logs queries to `/var/run/dnsmasq/netsim-lookups.log` (the only
+      place its jail can write); the controller empties it every 3 s and keeps 40 names per device in RAM. Each name has
+      `bytes` (device's conntrack byte counters for the addresses that name gave it; approximate for shared CDN
+      addresses), and lists are sorted by most data first. `option lookups '0'` turns it off. Devices using their own
+      DoH/DoT don't show. `bytes` is only checkable on the router (the rig kernel has no `/proc/net/nf_conntrack`).
+- [x] **Partial DNS faults**: `fail_pct` (1–99) per lookup, or `sticky: true` per name (same names always fail; a new
+      rule picks a new set). Panel "How often": every lookup, 1 in 4, half, or some names always.
+- [x] **dnsmasq snippet uptime stamps**: `netsim.conf` and `netsim-lookups.conf` carry `# written <uptime>` and dnsmasq
+      counts as having read them only if it started strictly later. Fixes a same-second restart race (file mtimes are
+      whole seconds) where the snippet was never read, seen in the full test run.
+- [x] **Scenario steps**: `power` and `wifi_*` steps; a step can be `optional` (skipped if the router can't do it); a run
+      acts as the device that started it, so Turn off and "kick everyone" (`mac: "all"`) leave that device connected
+      (S1); one-off steps with nothing to undo (`wifi_restart`, uplink `restore`) take no `duration_s`.
+- [x] **Automatic tests** `auto_*` (5 or 10 min) mixing speed, drops, DNS, Wi-Fi kicks/power, IP changes and Turn off.
+      `auto_chaos` cuts the power three times (simulated, netsimd keeps running, so other rules survive).
+- [x] **Uplink switching scenarios** `auto_failover`, `auto_flipflop`, `auto_weak_backup` (5 min each). This router has one
+      working uplink, so each switch shows what devices notice (short drop, connections cut, new link speed) plus an
+      optional real step that only turns Ethernet off and on. `test_builtin_steps_pass_the_full_check` checks every
+      built-in's step bodies.
+- [x] **MCP**: a tool for every API operation (except `/health`, `/login`, `/password` and two read-only duplicates,
+      `NOT_A_TOOL` in `mcp/test/schema.test.mjs`). Full plain-text overview sent on connect and via `get_overview`
+      (`mcp/src/overview.ts`). Coverage test fails if an endpoint has no tool or a tool isn't named in the overview.
+      `recent_lookups` lists the most-used names first.
+
 **Phase 4: hardware**
 - Uplink (F15–F17), Wi-Fi (F18–F19), restart actions (F31), modem mode (F32), written against OpenWrt docs and tested with recorded command output.
 - Flash the MR6400, run `make test-hardware NETSIM_URL=…` from a laptop on its LAN.
@@ -278,6 +326,14 @@ charts of throughput over time, saving the active state across reboots (S5 forbi
   Unit-tested against output recorded on the router with Wi-Fi off plus up-state fixtures written from source
   (`rig/test_wifi_unit.uc`); the rig (no Wi-Fi) checks validation, 409 and S4/S6 cleanup (`rig/test_wifi.py`).
   On the router: `rig/test_wifi_hw.py` once Wi-Fi is enabled (INSTALL.md, "Wi-Fi").
+
+## Open items and hardware-pending (4 Dec 2026)
+
+- Modem features (radio mode, modem restart, mobile data) and real cable/4G failover can't be tested yet: the real router
+  has no SIM ("emergency-only service") and no WAN cable (its internet is a Wi-Fi client link). Needs a SIM and a WAN
+  cable. A full hardware test run (`rig/test_uplink_hw.py`, `rig/test_wifi_hw.py`, rest of the suite) is planned for that day.
+- `bytes` per name in "What it's talking to" is only checked on the router, not the rig.
+- Possible future addition: download the event log as a file.
 
 ## 5. Open questions
 

@@ -29,6 +29,13 @@ const MAX_PARAMS = 8;
 const HOLD_MAX = 3600;
 const TOTAL_MAX = 14400;   // 4 hours: the scenario's overall deadline is at most this far away
 const LOCAL_ACTIONS = [ 'wait', 'clear', 'remove', 'reset' ];
+// Router-wide actions: a run-time device target is not added to their bodies.
+const NO_TARGET = [ 'power', 'wifi_kick', 'wifi_txpower', 'wifi_restart', 'uplink' ];
+
+// One-off actions with nothing to undo take no duration_s (their endpoints refuse it).
+function takes_duration(action, b) {
+	return action != 'wifi_restart' && !(action == 'uplink' && b?.action == 'restore');
+}
 const PARAM_NAME = /^[a-z][a-z0-9_]{0,31}$/;
 
 // Set by init(): functions of the controller.
@@ -147,7 +154,7 @@ function check_shape(def) {
 		let f = sprintf('steps[%d]', i);
 		if (type(s) != 'object') return V.err('invalid_type', f + ' must be an object', f);
 		for (let k in s)
-			if (index([ 'action', 'body', 'hold_s', 'note' ], k) < 0) return V.err('unknown_field', 'unknown field ' + f + '.' + k, f + '.' + k);
+			if (index([ 'action', 'body', 'hold_s', 'note', 'optional' ], k) < 0) return V.err('unknown_field', 'unknown field ' + f + '.' + k, f + '.' + k);
 		if (s.action == null) return V.err('missing_field', f + '.action is required', f + '.action');
 		if (type(s.action) != 'string' || (index(LOCAL_ACTIONS, s.action) < 0 && index(api_actions, s.action) < 0))
 			return V.err('invalid_value', sprintf('%s.action must be one of: %s', f, join(', ', [ ...api_actions, ...LOCAL_ACTIONS ])), f + '.action');
@@ -155,7 +162,9 @@ function check_shape(def) {
 		let h = V.number(s.hold_s, f + '.hold_s', [ 1, HOLD_MAX ]);
 		if (type(h) == 'object') return h;
 		if (h[1]) push(clamped, f + '.hold_s');
+		if (s.optional != null && type(s.optional) != 'bool') return V.err('invalid_type', f + '.optional must be true or false', f + '.optional');
 		let step = { action: s.action, hold_s: h[0] };
+		if (s.optional) step.optional = true;   // a failing optional step is skipped, not fatal
 		total += h[0];
 		if (s.body != null) {
 			if (type(s.body) != 'object') return V.err('invalid_type', f + '.body must be an object', f + '.body');
@@ -191,10 +200,10 @@ function check_shape(def) {
 function check_bodies(steps, source) {
 	let clamped = [];
 	for (let i, s in steps) {
-		if (index(LOCAL_ACTIONS, s.action) >= 0) continue;
+		if (index(LOCAL_ACTIONS, s.action) >= 0 || s.optional) continue;   // optional steps are checked when they run
 		let f = sprintf('steps[%d]', i);
 		let b = clone(s.body ?? {});
-		if (b.duration_s == null) b.duration_s = ceil_s(s.hold_s * 1000);
+		if (b.duration_s == null && takes_duration(s.action, b)) b.duration_s = ceil_s(s.hold_s * 1000);
 		let res = ctx.call(s.action, b, source, true);
 		if (res == null) return V.err('invalid_value', 'unknown action ' + s.action, f + '.action');
 		if (res.status == 200) {
@@ -255,12 +264,18 @@ function enter(i) {
 		let b = clone(s.body ?? {});
 		let explicit = b.duration_s != null;
 		let to_end = ceil_s(run.end - t);
-		b.duration_s = explicit ? lesser(b.duration_s, to_end) : lesser(ceil_s(run.ends[i] - t), to_end);
-		let res = ctx.call(s.action, b, run.source, false);
+		if (explicit || takes_duration(s.action, b))
+			b.duration_s = explicit ? lesser(b.duration_s, to_end) : lesser(ceil_s(run.ends[i] - t), to_end);
+		let res = ctx.call(s.action, b, run.source, false, run.client);
 		ev.body = b;
 		if (res?.status != 200) {
 			let e = res?.body?.error;
 			ev.error = e?.message ?? 'failed';
+			if (s.optional) {   // e.g. no Wi-Fi on this router: skip the step, keep going
+				ev.skipped = true;
+				ctx.log(run.source, 'scenario.step', ev);
+				return null;
+			}
 			ctx.log(run.source, 'scenario.step', ev);
 			return sprintf('step %d (%s) failed: %s', i + 1, s.action, e?.message ?? sprintf('status %s', res?.status));
 		}
@@ -395,7 +410,9 @@ function del(name, source) {
 	return ok({ deleted: name });
 }
 
-function start(name, body, source) {
+// client: the IPv4 address of whoever started the run. Steps act as if they sent it, so Turn off keeps
+// that device's panel (S1) and a Wi-Fi kick of every device skips it.
+function start(name, body, source, client) {
 	if (run) return fail(409, V.err('scenario_running', sprintf('scenario %s is running; stop it first (POST /scenarios/stop)', run.name), 'name'));
 	let stored = builtin()[name] ?? custom()[name];
 	if (stored == null) return fail(404, V.err('not_found', 'no scenario named ' + name));
@@ -435,7 +452,7 @@ function start(name, body, source) {
 	for (let s in def.steps) {
 		let b = subst(clone(s.body ?? {}), params);
 		if (index(LOCAL_ACTIONS, s.action) < 0) {
-			if (devices) b.target = { ...(type(b.target) == 'object' ? b.target : {}), devices };
+			if (devices && index(NO_TARGET, s.action) < 0) b.target = { ...(type(b.target) == 'object' ? b.target : {}), devices };
 			if (lb.value != null) b.label = lb.value;
 		}
 		push(steps, { ...s, body: b, note: (s.note != null) ? subst(s.note, params) : null });
@@ -445,7 +462,7 @@ function start(name, body, source) {
 
 	let t = ctx.now(), ends = [], acc = t;
 	for (let s in steps) { acc += int(s.hold_s * 1000); push(ends, acc); }
-	run = { name, description: def.description ?? null, source, label: lb.value, params: length(keys(params)) ? params : null,
+	run = { name, description: def.description ?? null, source, client, label: lb.value, params: length(keys(params)) ? params : null,
 		devices, steps, ends, start: t, end: acc, step: 0, step_started: t, rules: [] };
 	ctx.log(source, 'scenario.start', { scenario: name, steps: length(steps), total_s: round3((acc - t) / 1000.0),
 		ends_at: ctx.iso(acc), params: run.params, target: devices ? { devices } : null, label: lb.value });
@@ -466,7 +483,7 @@ function stop(source) {
 }
 
 // /scenarios[/name[/run]] and /scenarios/stop. segs[0] is 'scenarios'.
-export function route(method, segs, body, source) {
+export function route(method, segs, body, source, client) {
 	let n = length(segs);
 	let only = (m, f) => (method == m) ? f() : fail(405, V.err('method_not_allowed', sprintf('use %s for /%s', m, join('/', segs))));
 	if (n == 1) return only('GET', list);
@@ -477,6 +494,6 @@ export function route(method, segs, body, source) {
 		if (method == 'DELETE') return del(segs[1], source);
 		return fail(405, V.err('method_not_allowed', 'use GET, PUT or DELETE for /scenarios/{name}'));
 	}
-	if (n == 3 && segs[2] == 'run') return only('POST', () => start(segs[1], body, source));
+	if (n == 3 && segs[2] == 'run') return only('POST', () => start(segs[1], body, source, client));
 	return fail(404, V.err('not_found', 'no such endpoint: /' + join('/', segs)));
 }

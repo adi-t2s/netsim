@@ -271,10 +271,11 @@ function int_in(body, k, range, clamped) {
 function post_kick(body, source, req) {
 	let bad = V.only_keys(body, [ 'mac', 'repeat_every_s', 'ban_s', 'reason', 'duration_s', 'hold', 'label' ]);
 	if (bad) return { status: 400, body: bad };
-	if (body.mac == null) return err(400, 'missing_field', 'mac is required: the Wi-Fi client\'s MAC address', 'mac');
-	if (!V.is_mac(body.mac)) return err(400, 'invalid_value', 'mac must be a MAC address, e.g. aa:bb:cc:dd:ee:ff', 'mac');
-	let mac = lc(body.mac);
-	if (req?.mac == mac)
+	if (body.mac == null) return err(400, 'missing_field', 'mac is required: the Wi-Fi client\'s MAC address, or "all"', 'mac');
+	let all = body.mac == 'all';   // every Wi-Fi client except the requester, once
+	if (!all && !V.is_mac(body.mac)) return err(400, 'invalid_value', 'mac must be a MAC address, e.g. aa:bb:cc:dd:ee:ff, or "all"', 'mac');
+	let mac = all ? null : lc(body.mac);
+	if (!all && req?.mac == mac)
 		return cut_requester(sprintf('%s is the device sending this request (%s): kicking it would cut its own connection to netsim. Send it from another device', mac, req.ip));
 	let clamped = [];
 	let rep = int_in(body, 'repeat_every_s', [ 5, 3600 ], clamped); if (rep?.error) return { status: 400, body: rep };
@@ -287,7 +288,22 @@ function post_kick(body, source, req) {
 	let reason = rsn ? rsn[0] : 3;   // 3 = "deauthenticated because sending station is leaving" (IEEE 802.11)
 	let ban_s = ban ? ban[0] : 0;
 
+	if (all && rep != null) return err(400, 'invalid_value', 'mac "all" kicks once; repeating kicks need one MAC', 'repeat_every_s');
 	if (!length(Hw.bss_objects()) || !length(Hw.serving())) return no_wifi('nothing to kick');
+	if (all) {
+		let kicked = [], errors = [];
+		for (let m in keys(Hw.clients())) {
+			if (req?.mac == m) continue;
+			let k = do_kick(m, reason, ban_s, null);
+			push(kicked, m);
+			if (k.errors) push(errors, ...k.errors);
+		}
+		save_markers();
+		ctx.log(source, 'wifi.kick', { mac: 'all', kicked, reason, ban_s, errors: length(errors) ? errors : null, label: lb.value });
+		if (length(errors)) return err(500, 'engine_error', 'hostapd refused: ' + join('; ', errors));
+		return { status: 200, body: { id: null, kicked, reason, ban_s,
+			applied: { mac: 'all', reason, ban_s, kicks: length(kicked) }, expires_at: null, hold: false, label: lb.value, state: ctx.status() } };
+	}
 	let where = Hw.clients()[mac];
 
 	if (rep == null) {   // once: an action, not a rule

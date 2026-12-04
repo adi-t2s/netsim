@@ -260,6 +260,52 @@ paths:
         '503':
           $ref: '#/components/responses/Unavailable'
 
+  /lookups:
+    get:
+      operationId: getLookups
+      tags: [devices]
+      summary: >
+        Names each LAN device looked up through the router lately (dnsmasq query log, RAM only), newest first: the
+        last 40 names per device, up to 64 devices. Devices that use their own encrypted DNS (DoH/DoT) don't show,
+        nor do the target devices of an active DNS fault. Off with `option lookups '0'` in /etc/config/netsim.
+      parameters:
+        - name: device
+          in: query
+          required: false
+          description: Only this device (MAC address, any case). 400 if it is not a MAC address.
+          schema:
+            type: string
+            pattern: '^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$'
+          example: '02:42:c0:a8:08:0a'
+      responses:
+        '200':
+          description: Lookups per device.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Lookups'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    delete:
+      operationId: clearLookups
+      tags: [devices]
+      summary: Forget every device's lookups. Always succeeds.
+      responses:
+        '200':
+          description: Cleared.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LookupsCleared'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
   /presets:
     get:
       operationId: listPresets
@@ -382,7 +428,7 @@ paths:
     post:
       operationId: postOutage
       tags: [impairments]
-      summary: Start a full drop, flapping, a brownout or random outages.
+      summary: Start a full drop, flapping, a brownout, random outages or a large-packet black hole.
       requestBody:
         required: true
         content:
@@ -410,7 +456,9 @@ paths:
     post:
       operationId: postBlock
       tags: [impairments]
-      summary: Block a destination (blackhole or refuse), or cut its open connections (kill_established).
+      summary: >
+        Block a destination (blackhole or refuse), steadily or on and off (down_s/up_s), or cut its open
+        connections (kill_established).
       requestBody:
         required: true
         content:
@@ -938,7 +986,8 @@ paths:
         Disconnect a Wi-Fi client (F18): hostapd disassociates and deauthenticates it; it reconnects by itself
         after a few seconds. Without repeat_every_s: one kick now, no rule (id null). With repeat_every_s: a rule
         that kicks it again every N seconds until duration_s ends. ban_s refuses its reconnection for that long.
-        Hardware-pending. 409 wifi_unavailable when no access point is up (the rig has no Wi-Fi).
+        mac "all" kicks every connected Wi-Fi client except the requester, once (no rule; repeat_every_s is a 400);
+        the answer lists them in `kicked`. Hardware-pending. 409 wifi_unavailable when no access point is up (the rig has no Wi-Fi).
       requestBody:
         required: true
         content:
@@ -1204,7 +1253,7 @@ components:
               example: invalid_value
             message:
               type: string
-              example: 'mode must be one of: drop, flap, brownout, random'
+              example: 'mode must be one of: drop, flap, brownout, random, large_packets'
             field:
               type: string
               nullable: true
@@ -1414,6 +1463,8 @@ components:
         random - drops of min_s..max_s seconds at an average gap of avg_interval_s. brownout - the
         "brownout" preset (or `preset`) plus `overrides`, as a shaped rule. no_internet - "connected, no
         internet" (F13): nothing is forwarded, the LAN side keeps working (see `variant`); only target.devices.
+        large_packets - packets bigger than max_bytes are dropped silently in both directions (a path-MTU black
+        hole): small requests work, big transfers stall; DNS to the router is not affected.
       allOf:
         - $ref: '#/components/schemas/Duration'
         - type: object
@@ -1421,7 +1472,7 @@ components:
           properties:
             mode:
               type: string
-              enum: [drop, flap, brownout, random, no_internet]
+              enum: [drop, flap, brownout, random, large_packets, no_internet]
             target:
               $ref: '#/components/schemas/Target'
             variant:
@@ -1460,6 +1511,14 @@ components:
               maximum: 3600
               default: 60
               description: random only. Average seconds between drops (gaps uniform in 0.2x to 1.8x).
+            max_bytes:
+              type: integer
+              minimum: 576
+              maximum: 1480
+              default: 1400
+              description: >
+                large_packets only. The largest IP packet (headers included) that still gets through; bigger ones
+                are dropped. Clamped into range.
             preset:
               type: string
               default: brownout
@@ -1503,6 +1562,18 @@ components:
               description: >
                 kill_established only (400 with another mode). Cut the target's open connections to dest again
                 every N seconds until the rule expires. Clamped into range.
+            down_s:
+              type: integer
+              minimum: 1
+              maximum: 3600
+              description: >
+                On and off, with up_s (both or neither; blackhole and refuse only, 400 with kill_established):
+                blocked for down_s seconds, then reachable for up_s, repeating; starts blocked. Clamped into range.
+            up_s:
+              type: integer
+              minimum: 1
+              maximum: 3600
+              description: On and off, with down_s. Seconds reachable per cycle. Clamped into range.
             target:
               $ref: '#/components/schemas/BlockTarget'
             label:
@@ -1726,7 +1797,7 @@ components:
         mode:
           type: string
           nullable: true
-          enum: [drop, flap, brownout, random, no_internet, blackhole, refuse, kill_established, timeout, nxdomain, servfail, slow, rotate, kick, txpower, select, kill, modem_restart, modem_mode, 'off', null]
+          enum: [drop, flap, brownout, random, large_packets, no_internet, blackhole, refuse, kill_established, timeout, nxdomain, servfail, slow, rotate, kick, txpower, select, kill, modem_restart, modem_mode, 'off', null]
           description: null for conditions. dns rules use timeout, nxdomain, servfail or slow; dhcp rules use rotate; the F13 no-internet outage uses no_internet; wifi rules kick or txpower; uplink rules select, kill, modem_restart or modem_mode; power rules off.
         source:
           type: string
@@ -1758,12 +1829,14 @@ components:
           type: object
           description: >
             Outage and block parameters: flap {up_s, down_s}; random {min_s, max_s, avg_interval_s};
-            block {mode, dest, port, proto, repeat_every_s}.
+            large_packets {max_bytes}; block {mode, dest, port, proto, repeat_every_s, down_s, up_s}.
         phase:
           type: string
           nullable: true
           enum: [up, down, 'off', boot_lan, boot_services, null]
-          description: flap and random outages (up, down); power (off, boot_lan, boot_services).
+          description: >
+            flap and random outages, and blocks with down_s/up_s (up, down; for a block down = blocked);
+            power (off, boot_lan, boot_services).
         phase_remaining_s:
           type: number
           nullable: true
@@ -2228,13 +2301,15 @@ components:
       properties:
         mac:
           type: string
-          pattern: '^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$'
-          description: The Wi-Fi client's MAC address.
+          pattern: '^([0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}|all)$'
+          description: >
+            The Wi-Fi client's MAC address, or "all" - every Wi-Fi client connected now except the device sending
+            the request, kicked once (not with repeat_every_s).
         repeat_every_s:
           type: integer
           minimum: 5
           maximum: 3600
-          description: Kick again every N seconds until duration_s ends (a rule). Leave out to kick once.
+          description: Kick again every N seconds until duration_s ends (a rule). Leave out to kick once. Not with mac "all".
         ban_s:
           type: integer
           minimum: 0
@@ -2259,12 +2334,26 @@ components:
 
     WifiKickResult:
       type: object
-      required: [id, applied, target, expires_at, hold, state]
+      required: [id, applied, expires_at, hold, state]
+      description: >
+        A single kick (id null) answers kicked (the MAC), aps, reason and ban_s; a kick of "all" answers kicked
+        (the list of MACs), reason and ban_s; a repeated kick answers as other rules do (with target).
       properties:
         id:
           type: string
           nullable: true
-          description: The rule id for repeated kicks; null for a single kick.
+          description: The rule id for repeated kicks; null for a single kick or "all".
+        kicked:
+          description: Single kick - the MAC kicked (a string). mac "all" - the MACs kicked (a list, possibly empty).
+          oneOf:
+            - type: string
+            - type: array
+              items:
+                type: string
+        reason:
+          type: integer
+        ban_s:
+          type: integer
         applied:
           type: object
           required: [mac, reason, ban_s, kicks]
@@ -2653,6 +2742,72 @@ components:
           type: string
           nullable: true
 
+    Lookups:
+      type: object
+      required: [enabled, note, devices]
+      properties:
+        enabled:
+          type: boolean
+          description: false when turned off (option lookups '0' in /etc/config/netsim); devices is then empty.
+        note:
+          type: string
+        devices:
+          type: array
+          description: Newest first (by the device's last lookup).
+          items:
+            $ref: '#/components/schemas/LookupDevice'
+
+    LookupDevice:
+      type: object
+      required: [mac, ip, name, last_seen, lookups]
+      properties:
+        mac:
+          type: string
+          nullable: true
+          description: The device's MAC from ARP or the DHCP leases; null if unknown (then ip identifies it).
+          example: '02:42:c0:a8:08:0a'
+        ip:
+          type: string
+          example: 192.168.8.10
+        name:
+          type: string
+          nullable: true
+          description: Name given with PUT /devices/{mac}, or null.
+        last_seen:
+          type: string
+          format: date-time
+        lookups:
+          type: array
+          description: Up to 40 names, newest first.
+          items:
+            type: object
+            required: [name, count, bytes, first_seen, last_seen]
+            properties:
+              name:
+                type: string
+                example: api.example.com
+              count:
+                type: integer
+              bytes:
+                type: integer
+                description: >
+                  Approximate data in both directions on the device's connections to the addresses this name gave
+                  it (conntrack), since netsim first saw the name. Names sharing an address (CDNs): the most
+                  recently looked-up name gets the data. Connections opened before the lookup are not counted.
+              first_seen:
+                type: string
+                format: date-time
+              last_seen:
+                type: string
+                format: date-time
+
+    LookupsCleared:
+      type: object
+      required: [cleared]
+      properties:
+        cleared:
+          type: boolean
+
     PresetInput:
       allOf:
         - $ref: '#/components/schemas/ConditionValues'
@@ -2720,7 +2875,11 @@ components:
           type: string
           description: >
             API actions run the endpoint's own handler with `body` as its request body: conditions (POST /conditions),
-            outage (POST /outage), block (POST /block), dns (POST /dns), dhcp_rotate (POST /dhcp/rotate).
+            outage (POST /outage), block (POST /block), dns (POST /dns), dhcp_rotate (POST /dhcp/rotate),
+            uplink (POST /uplink), power (POST /power), wifi_kick (POST /wifi/kick), wifi_txpower
+            (POST /wifi/txpower), wifi_restart (POST /wifi/restart). power and the wifi_* actions are checked when
+            the step runs, not when the scenario is saved or started; they act as the client that started the run,
+            and a run-time target is not added to them (nor to uplink).
             Local actions: wait (nothing; the network as it is), clear (remove the rules this scenario made),
             remove (body {"step": N}: remove the rules step N made; steps are numbered from 1),
             reset (reset the whole network, as POST /reset; the scenario keeps running).
@@ -2741,6 +2900,12 @@ components:
           type: string
           maxLength: 100
           description: Shown in GET /status and the log while the step runs.
+        optional:
+          type: boolean
+          default: false
+          description: >
+            true - if the step fails when it runs, it is skipped (logged as scenario.step with skipped true and
+            error) and the scenario goes on; its body is not checked when the scenario is saved or started.
 
     ScenarioParam:
       type: object
@@ -2857,7 +3022,9 @@ components:
         target:
           type: object
           additionalProperties: false
-          description: Apply every step to these devices only (merged into each API step's target). Devices only.
+          description: >
+            Apply every step to these devices only (merged into each API step's target). Devices only. Not added to
+            router-wide steps (power, uplink, wifi_kick, wifi_txpower, wifi_restart).
           properties:
             devices:
               type: array
@@ -2956,7 +3123,8 @@ components:
       description: >
         One event. Other fields depend on the action: rule, mode, preset, applied, params, target, dest,
         expires_at, flows_marked, label, device_names, mac, name, previous, duration_s, phase, until, ips, error,
-        ip, moved, assignments, pool_full, resolved.
+        ip, moved, assignments, pool_full, resolved, kicked, skipped. outage.phase is also logged for blocks with
+        down_s/up_s (mode is the block mode).
       properties:
         ts:
           type: string

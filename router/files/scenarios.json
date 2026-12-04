@@ -1,39 +1,872 @@
 {
-	"degrade_recover": {
-		"description": "Gradual degrade then recover: good 4G, poor 4G, 3G, down to 2G EDGE, then back up to good 4G (6 min)",
-		"steps": [
-			{ "action": "conditions", "body": { "preset": "good_4g" }, "hold_s": 60, "note": "good 4G" },
-			{ "action": "conditions", "body": { "preset": "poor_4g" }, "hold_s": 60, "note": "weak 4G" },
-			{ "action": "conditions", "body": { "preset": "3g" }, "hold_s": 60, "note": "3G" },
-			{ "action": "conditions", "body": { "preset": "2g_edge" }, "hold_s": 60, "note": "2G EDGE, the worst point" },
-			{ "action": "conditions", "body": { "preset": "3g" }, "hold_s": 30, "note": "recovering: 3G" },
-			{ "action": "conditions", "body": { "preset": "poor_4g" }, "hold_s": 30, "note": "recovering: weak 4G" },
-			{ "action": "conditions", "body": { "preset": "good_4g" }, "hold_s": 60, "note": "recovered: good 4G" }
-		]
-	},
-	"drop_30s_mid_session": {
-		"description": "Drop for 30 s mid-session: 30 s of normal network, every packet dropped for 30 s, then 30 s of normal network (90 s)",
-		"steps": [
-			{ "action": "wait", "hold_s": 30, "note": "session running normally" },
-			{ "action": "outage", "body": { "mode": "drop" }, "hold_s": 30, "note": "connection lost" },
-			{ "action": "wait", "hold_s": 30, "note": "connection back" }
-		]
-	},
-	"flaky_evening": {
-		"description": "Flaky evening: random short outages (2-10 s, about one every 40 s) for 10 minutes",
-		"steps": [
-			{ "action": "outage", "body": { "mode": "random", "min_s": 2, "max_s": 10, "avg_interval_s": 40 }, "hold_s": 600, "note": "random short outages" }
-		]
-	},
-	"backend_down": {
-		"description": "One backend down for 60 s while everything else works: 15 s normal, dest blackholed for 60 s, 15 s normal (90 s). Run with params.dest",
-		"params": {
-			"dest": { "description": "the backend to take down: IPv4 address, CIDR or domain name", "example": "api.example.com" }
-		},
-		"steps": [
-			{ "action": "wait", "hold_s": 15, "note": "everything works" },
-			{ "action": "block", "body": { "dest": "${dest}", "mode": "blackhole" }, "hold_s": 60, "note": "${dest} is down (requests time out)" },
-			{ "action": "wait", "hold_s": 15, "note": "backend back" }
-		]
-	}
+  "degrade_recover": {
+    "description": "Gradual degrade then recover: good 4G, poor 4G, 3G, down to 2G EDGE, then back up to good 4G (6 min)",
+    "steps": [
+      {
+        "action": "conditions",
+        "body": {
+          "preset": "good_4g"
+        },
+        "hold_s": 60,
+        "note": "good 4G"
+      },
+      {
+        "action": "conditions",
+        "body": {
+          "preset": "poor_4g"
+        },
+        "hold_s": 60,
+        "note": "weak 4G"
+      },
+      {
+        "action": "conditions",
+        "body": {
+          "preset": "3g"
+        },
+        "hold_s": 60,
+        "note": "3G"
+      },
+      {
+        "action": "conditions",
+        "body": {
+          "preset": "2g_edge"
+        },
+        "hold_s": 60,
+        "note": "2G EDGE, the worst point"
+      },
+      {
+        "action": "conditions",
+        "body": {
+          "preset": "3g"
+        },
+        "hold_s": 30,
+        "note": "recovering: 3G"
+      },
+      {
+        "action": "conditions",
+        "body": {
+          "preset": "poor_4g"
+        },
+        "hold_s": 30,
+        "note": "recovering: weak 4G"
+      },
+      {
+        "action": "conditions",
+        "body": {
+          "preset": "good_4g"
+        },
+        "hold_s": 60,
+        "note": "recovered: good 4G"
+      }
+    ]
+  },
+  "drop_30s_mid_session": {
+    "description": "Drop for 30 s mid-session: 30 s of normal network, every packet dropped for 30 s, then 30 s of normal network (90 s)",
+    "steps": [
+      {
+        "action": "wait",
+        "hold_s": 30,
+        "note": "session running normally"
+      },
+      {
+        "action": "outage",
+        "body": {
+          "mode": "drop"
+        },
+        "hold_s": 30,
+        "note": "connection lost"
+      },
+      {
+        "action": "wait",
+        "hold_s": 30,
+        "note": "connection back"
+      }
+    ]
+  },
+  "flaky_evening": {
+    "description": "Flaky evening: random short outages (2-10 s, about one every 40 s) for 10 minutes",
+    "steps": [
+      {
+        "action": "outage",
+        "body": {
+          "mode": "random",
+          "min_s": 2,
+          "max_s": 10,
+          "avg_interval_s": 40
+        },
+        "hold_s": 600,
+        "note": "random short outages"
+      }
+    ]
+  },
+  "backend_down": {
+    "description": "One backend down for 60 s while everything else works: 15 s normal, dest blackholed for 60 s, 15 s normal (90 s). Run with params.dest",
+    "params": {
+      "dest": {
+        "description": "the backend to take down: IPv4 address, CIDR or domain name",
+        "example": "api.example.com"
+      }
+    },
+    "steps": [
+      {
+        "action": "wait",
+        "hold_s": 15,
+        "note": "everything works"
+      },
+      {
+        "action": "block",
+        "body": {
+          "dest": "${dest}",
+          "mode": "blackhole"
+        },
+        "hold_s": 60,
+        "note": "${dest} is down (requests time out)"
+      },
+      {
+        "action": "wait",
+        "hold_s": 15,
+        "note": "backend back"
+      }
+    ]
+  },
+  "auto_cafe": {
+    "description": "Busy caf\u00e9 Wi-Fi (5 min): crowded Wi-Fi the whole time, a weak signal, everyone kicked off Wi-Fi once, then short drops",
+    "steps": [
+      {
+        "action": "conditions",
+        "hold_s": 60,
+        "body": {
+          "preset": "congested_wifi",
+          "duration_s": 300
+        },
+        "note": "busy Wi-Fi"
+      },
+      {
+        "action": "wifi_txpower",
+        "hold_s": 60,
+        "body": {
+          "dbm": 8
+        },
+        "note": "weak Wi-Fi signal",
+        "optional": true
+      },
+      {
+        "action": "wifi_kick",
+        "hold_s": 30,
+        "body": {
+          "mac": "all"
+        },
+        "note": "every device kicked off Wi-Fi once",
+        "optional": true
+      },
+      {
+        "action": "outage",
+        "hold_s": 90,
+        "body": {
+          "mode": "random",
+          "min_s": 2,
+          "max_s": 6,
+          "avg_interval_s": 20
+        },
+        "note": "short drops"
+      },
+      {
+        "action": "wait",
+        "hold_s": 60,
+        "note": "busy but steady"
+      }
+    ]
+  },
+  "auto_commute": {
+    "description": "On the move (5 min): 4G gets weaker, drops out in a tunnel, crawls on 2G, gets a new IP address, then recovers",
+    "steps": [
+      {
+        "action": "conditions",
+        "hold_s": 45,
+        "body": {
+          "preset": "good_4g"
+        },
+        "note": "good 4G"
+      },
+      {
+        "action": "conditions",
+        "hold_s": 45,
+        "body": {
+          "preset": "poor_4g"
+        },
+        "note": "weak 4G"
+      },
+      {
+        "action": "conditions",
+        "hold_s": 45,
+        "body": {
+          "preset": "3g"
+        },
+        "note": "3G"
+      },
+      {
+        "action": "outage",
+        "hold_s": 20,
+        "body": {
+          "mode": "drop"
+        },
+        "note": "in a tunnel: no signal"
+      },
+      {
+        "action": "conditions",
+        "hold_s": 40,
+        "body": {
+          "preset": "2g_edge"
+        },
+        "note": "2G only"
+      },
+      {
+        "action": "dhcp_rotate",
+        "hold_s": 15,
+        "body": {},
+        "note": "new IP address after reconnecting",
+        "optional": true
+      },
+      {
+        "action": "conditions",
+        "hold_s": 45,
+        "body": {
+          "preset": "poor_4g"
+        },
+        "note": "weak 4G again"
+      },
+      {
+        "action": "conditions",
+        "hold_s": 45,
+        "body": {
+          "preset": "good_4g"
+        },
+        "note": "good 4G again"
+      }
+    ]
+  },
+  "auto_power": {
+    "description": "Power cut (5 min): the router loses power for 20 s and boots, DNS is slow while it recovers, devices get new IP addresses, then a weak connection",
+    "steps": [
+      {
+        "action": "wait",
+        "hold_s": 30,
+        "note": "normal"
+      },
+      {
+        "action": "power",
+        "hold_s": 65,
+        "body": {
+          "state": "off",
+          "duration_s": 20,
+          "boot_s": 40
+        },
+        "note": "router off for 20 s, then boots",
+        "optional": true
+      },
+      {
+        "action": "dns",
+        "hold_s": 45,
+        "body": {
+          "mode": "slow",
+          "delay_ms": 2000
+        },
+        "note": "slow DNS while it recovers"
+      },
+      {
+        "action": "dhcp_rotate",
+        "hold_s": 15,
+        "body": {},
+        "note": "devices get new IP addresses",
+        "optional": true
+      },
+      {
+        "action": "conditions",
+        "hold_s": 90,
+        "body": {
+          "preset": "poor_4g"
+        },
+        "note": "internet back, but weak"
+      },
+      {
+        "action": "wait",
+        "hold_s": 55,
+        "note": "back to normal"
+      }
+    ]
+  },
+  "auto_dns": {
+    "description": "DNS trouble (5 min): slow name lookups, then some names failing, then no answers at all, then half the names missing",
+    "steps": [
+      {
+        "action": "dns",
+        "hold_s": 60,
+        "body": {
+          "mode": "slow",
+          "delay_ms": 1500
+        },
+        "note": "slow lookups"
+      },
+      {
+        "action": "dns",
+        "hold_s": 60,
+        "body": {
+          "mode": "servfail",
+          "fail_pct": 30
+        },
+        "note": "some lookups fail"
+      },
+      {
+        "action": "dns",
+        "hold_s": 30,
+        "body": {
+          "mode": "timeout"
+        },
+        "note": "no answers at all"
+      },
+      {
+        "action": "dns",
+        "hold_s": 60,
+        "body": {
+          "mode": "nxdomain",
+          "fail_pct": 50,
+          "sticky": true
+        },
+        "note": "half the names \"do not exist\""
+      },
+      {
+        "action": "wait",
+        "hold_s": 90,
+        "note": "back to normal"
+      }
+    ]
+  },
+  "auto_chaos": {
+    "description": "Everything goes wrong (10 min): weak 4G, drops, three power cuts, DNS failures, Wi-Fi kicks, stuck downloads, new IP addresses, a brownout, then recovery. Other changes stay on through each power cut.",
+    "steps": [
+      {
+        "action": "conditions",
+        "hold_s": 60,
+        "body": {
+          "preset": "poor_4g"
+        },
+        "note": "weak 4G"
+      },
+      {
+        "action": "outage",
+        "hold_s": 50,
+        "body": {
+          "mode": "random",
+          "min_s": 2,
+          "max_s": 8,
+          "avg_interval_s": 20
+        },
+        "note": "random drops"
+      },
+      {
+        "action": "power",
+        "hold_s": 35,
+        "body": {
+          "state": "off",
+          "duration_s": 10,
+          "boot_s": 20
+        },
+        "note": "power cut 1: off 10 s, then boots",
+        "optional": true
+      },
+      {
+        "action": "dns",
+        "hold_s": 45,
+        "body": {
+          "mode": "servfail",
+          "fail_pct": 40
+        },
+        "note": "some lookups fail"
+      },
+      {
+        "action": "wifi_kick",
+        "hold_s": 20,
+        "body": {
+          "mac": "all"
+        },
+        "note": "every device kicked off Wi-Fi",
+        "optional": true
+      },
+      {
+        "action": "outage",
+        "hold_s": 50,
+        "body": {
+          "mode": "large_packets",
+          "max_bytes": 1300
+        },
+        "note": "large data gets stuck"
+      },
+      {
+        "action": "conditions",
+        "hold_s": 40,
+        "body": {
+          "preset": "3g"
+        },
+        "note": "3G"
+      },
+      {
+        "action": "power",
+        "hold_s": 50,
+        "body": {
+          "state": "off",
+          "duration_s": 15,
+          "boot_s": 30
+        },
+        "note": "power cut 2: off 15 s, then boots",
+        "optional": true
+      },
+      {
+        "action": "dhcp_rotate",
+        "hold_s": 20,
+        "body": {},
+        "note": "devices get new IP addresses",
+        "optional": true
+      },
+      {
+        "action": "conditions",
+        "hold_s": 40,
+        "body": {
+          "preset": "brownout"
+        },
+        "note": "barely anything gets through"
+      },
+      {
+        "action": "outage",
+        "hold_s": 50,
+        "body": {
+          "mode": "flap",
+          "down_s": 10,
+          "up_s": 20
+        },
+        "note": "10 s offline every 30 s"
+      },
+      {
+        "action": "power",
+        "hold_s": 65,
+        "body": {
+          "state": "off",
+          "duration_s": 20,
+          "boot_s": 40
+        },
+        "note": "power cut 3: off 20 s, then boots",
+        "optional": true
+      },
+      {
+        "action": "wifi_txpower",
+        "hold_s": 35,
+        "body": {
+          "dbm": 8
+        },
+        "note": "weak Wi-Fi signal",
+        "optional": true
+      },
+      {
+        "action": "conditions",
+        "hold_s": 40,
+        "body": {
+          "preset": "good_4g"
+        },
+        "note": "recovered: good 4G"
+      }
+    ]
+  },
+  "auto_failover": {
+    "description": "Cable drops, 4G takes over (5 min): on the cable, the cable is lost and the router fails over to 4G after a gap, a while on 4G, then back to the cable",
+    "steps": [
+      {
+        "action": "wait",
+        "hold_s": 60,
+        "note": "on the cable"
+      },
+      {
+        "action": "uplink",
+        "hold_s": 1,
+        "body": {
+          "action": "kill",
+          "uplink": "wan",
+          "duration_s": 150
+        },
+        "note": "Ethernet cable lost",
+        "optional": true
+      },
+      {
+        "action": "outage",
+        "hold_s": 8,
+        "body": {
+          "mode": "drop"
+        },
+        "note": "cable lost: no internet while switching to 4G"
+      },
+      {
+        "action": "block",
+        "hold_s": 2,
+        "body": {
+          "dest": "0.0.0.0/0",
+          "mode": "kill_established"
+        },
+        "note": "open connections break: the public IP changed"
+      },
+      {
+        "action": "conditions",
+        "hold_s": 130,
+        "body": {
+          "preset": "good_4g"
+        },
+        "note": "on 4G"
+      },
+      {
+        "action": "uplink",
+        "hold_s": 1,
+        "body": {
+          "action": "restore",
+          "uplink": "wan"
+        },
+        "note": "Ethernet cable back",
+        "optional": true
+      },
+      {
+        "action": "outage",
+        "hold_s": 5,
+        "body": {
+          "mode": "drop"
+        },
+        "note": "switching back to the cable"
+      },
+      {
+        "action": "block",
+        "hold_s": 2,
+        "body": {
+          "dest": "0.0.0.0/0",
+          "mode": "kill_established"
+        },
+        "note": "open connections break: the public IP changed"
+      },
+      {
+        "action": "wait",
+        "hold_s": 88,
+        "note": "back on the cable"
+      }
+    ]
+  },
+  "auto_flipflop": {
+    "description": "Switching back and forth (5 min): the connection flips between the cable and 4G every half a minute, each switch a short gap and broken connections",
+    "steps": [
+      {
+        "action": "wait",
+        "hold_s": 30,
+        "note": "on the cable"
+      },
+      {
+        "action": "uplink",
+        "hold_s": 1,
+        "body": {
+          "action": "kill",
+          "uplink": "wan",
+          "duration_s": 60
+        },
+        "note": "Ethernet cable lost",
+        "optional": true
+      },
+      {
+        "action": "outage",
+        "hold_s": 6,
+        "body": {
+          "mode": "drop"
+        },
+        "note": "switching to 4G"
+      },
+      {
+        "action": "block",
+        "hold_s": 2,
+        "body": {
+          "dest": "0.0.0.0/0",
+          "mode": "kill_established"
+        },
+        "note": "open connections break: the public IP changed"
+      },
+      {
+        "action": "conditions",
+        "hold_s": 32,
+        "body": {
+          "preset": "good_4g"
+        },
+        "note": "on 4G"
+      },
+      {
+        "action": "uplink",
+        "hold_s": 1,
+        "body": {
+          "action": "restore",
+          "uplink": "wan"
+        },
+        "note": "Ethernet cable back",
+        "optional": true
+      },
+      {
+        "action": "outage",
+        "hold_s": 4,
+        "body": {
+          "mode": "drop"
+        },
+        "note": "switching back to the cable"
+      },
+      {
+        "action": "block",
+        "hold_s": 2,
+        "body": {
+          "dest": "0.0.0.0/0",
+          "mode": "kill_established"
+        },
+        "note": "open connections break: the public IP changed"
+      },
+      {
+        "action": "wait",
+        "hold_s": 32,
+        "note": "on the cable"
+      },
+      {
+        "action": "uplink",
+        "hold_s": 1,
+        "body": {
+          "action": "kill",
+          "uplink": "wan",
+          "duration_s": 60
+        },
+        "note": "Ethernet cable lost",
+        "optional": true
+      },
+      {
+        "action": "outage",
+        "hold_s": 8,
+        "body": {
+          "mode": "drop"
+        },
+        "note": "switching to 4G"
+      },
+      {
+        "action": "block",
+        "hold_s": 2,
+        "body": {
+          "dest": "0.0.0.0/0",
+          "mode": "kill_established"
+        },
+        "note": "open connections break: the public IP changed"
+      },
+      {
+        "action": "conditions",
+        "hold_s": 32,
+        "body": {
+          "preset": "poor_4g"
+        },
+        "note": "on weak 4G"
+      },
+      {
+        "action": "uplink",
+        "hold_s": 1,
+        "body": {
+          "action": "restore",
+          "uplink": "wan"
+        },
+        "note": "Ethernet cable back",
+        "optional": true
+      },
+      {
+        "action": "outage",
+        "hold_s": 4,
+        "body": {
+          "mode": "drop"
+        },
+        "note": "switching back to the cable"
+      },
+      {
+        "action": "block",
+        "hold_s": 2,
+        "body": {
+          "dest": "0.0.0.0/0",
+          "mode": "kill_established"
+        },
+        "note": "open connections break: the public IP changed"
+      },
+      {
+        "action": "wait",
+        "hold_s": 32,
+        "note": "on the cable"
+      },
+      {
+        "action": "uplink",
+        "hold_s": 1,
+        "body": {
+          "action": "kill",
+          "uplink": "wan",
+          "duration_s": 60
+        },
+        "note": "Ethernet cable lost",
+        "optional": true
+      },
+      {
+        "action": "outage",
+        "hold_s": 6,
+        "body": {
+          "mode": "drop"
+        },
+        "note": "switching to 4G"
+      },
+      {
+        "action": "block",
+        "hold_s": 2,
+        "body": {
+          "dest": "0.0.0.0/0",
+          "mode": "kill_established"
+        },
+        "note": "open connections break: the public IP changed"
+      },
+      {
+        "action": "conditions",
+        "hold_s": 32,
+        "body": {
+          "preset": "good_4g"
+        },
+        "note": "on 4G"
+      },
+      {
+        "action": "uplink",
+        "hold_s": 1,
+        "body": {
+          "action": "restore",
+          "uplink": "wan"
+        },
+        "note": "Ethernet cable back",
+        "optional": true
+      },
+      {
+        "action": "outage",
+        "hold_s": 4,
+        "body": {
+          "mode": "drop"
+        },
+        "note": "switching back to the cable"
+      },
+      {
+        "action": "block",
+        "hold_s": 2,
+        "body": {
+          "dest": "0.0.0.0/0",
+          "mode": "kill_established"
+        },
+        "note": "open connections break: the public IP changed"
+      },
+      {
+        "action": "wait",
+        "hold_s": 32,
+        "note": "on the cable"
+      }
+    ]
+  },
+  "auto_weak_backup": {
+    "description": "Weak backup (5 min): the cable is lost and the backup 4G is poor, fades to 3G and drops out, then the cable comes back",
+    "steps": [
+      {
+        "action": "wait",
+        "hold_s": 40,
+        "note": "on the cable"
+      },
+      {
+        "action": "uplink",
+        "hold_s": 1,
+        "body": {
+          "action": "kill",
+          "uplink": "wan",
+          "duration_s": 220
+        },
+        "note": "Ethernet cable lost",
+        "optional": true
+      },
+      {
+        "action": "outage",
+        "hold_s": 10,
+        "body": {
+          "mode": "drop"
+        },
+        "note": "cable lost: no internet while switching to 4G"
+      },
+      {
+        "action": "block",
+        "hold_s": 2,
+        "body": {
+          "dest": "0.0.0.0/0",
+          "mode": "kill_established"
+        },
+        "note": "open connections break: the public IP changed"
+      },
+      {
+        "action": "conditions",
+        "hold_s": 60,
+        "body": {
+          "preset": "poor_4g"
+        },
+        "note": "on weak 4G"
+      },
+      {
+        "action": "conditions",
+        "hold_s": 60,
+        "body": {
+          "preset": "3g"
+        },
+        "note": "4G fades to 3G"
+      },
+      {
+        "action": "outage",
+        "hold_s": 15,
+        "body": {
+          "mode": "drop"
+        },
+        "note": "4G signal lost"
+      },
+      {
+        "action": "conditions",
+        "hold_s": 40,
+        "body": {
+          "preset": "poor_4g"
+        },
+        "note": "weak 4G again"
+      },
+      {
+        "action": "uplink",
+        "hold_s": 1,
+        "body": {
+          "action": "restore",
+          "uplink": "wan"
+        },
+        "note": "Ethernet cable back",
+        "optional": true
+      },
+      {
+        "action": "outage",
+        "hold_s": 6,
+        "body": {
+          "mode": "drop"
+        },
+        "note": "switching back to the cable"
+      },
+      {
+        "action": "block",
+        "hold_s": 2,
+        "body": {
+          "dest": "0.0.0.0/0",
+          "mode": "kill_established"
+        },
+        "note": "open connections break: the public IP changed"
+      },
+      {
+        "action": "wait",
+        "hold_s": 40,
+        "note": "back on the cable"
+      }
+    ]
+  }
 }

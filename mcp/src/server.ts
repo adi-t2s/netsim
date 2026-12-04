@@ -2,21 +2,21 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { NetsimClient, NetsimError } from "./client.js";
+import { OVERVIEW } from "./overview.js";
 import { TOOLS, buildRequest, type ToolDef } from "./tools.js";
 
 export const VERSION = "0.1.0";
 
-const INSTRUCTIONS =
-  "netsim makes the internet bad on purpose for devices on a test router's LAN. Typical flow: get_status, " +
-  "list_devices to find the device under test, apply an impairment with a deliberate duration_s, test the app, " +
-  "get_event_log to line up timings, then reset_network. Every impairment reverts by itself after duration_s; " +
-  "never send hold: true unless the user asked for an indefinite impairment. The router's own API is never impaired.";
+// Sent in the initialize result, so a client that knows nothing about netsim learns what it can do.
+// The get_overview tool returns the same text, for clients that ignore server instructions.
+const INSTRUCTIONS = OVERVIEW;
 
 function text(s: string) {
   return { type: "text" as const, text: s };
 }
 
 export async function callTool(client: NetsimClient, t: ToolDef, args: Record<string, unknown>): Promise<CallToolResult> {
+  if (t.local) return { content: [text(t.summarize({}, args))] };
   try {
     const req = buildRequest(t, args);
     const data = (await client.request(req.method, req.path, {

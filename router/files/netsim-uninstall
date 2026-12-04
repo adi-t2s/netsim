@@ -13,6 +13,11 @@
 # F33's runtime dnsmasq snippet (the watchdog emptied its hosts file, so dnsmasq already behaves as stock);
 # with it gone, dnsmasq's next start is exactly as before netsim.
 for f in /tmp/dnsmasq*.d/netsim.conf; do [ -e "$f" ] && rm -f "$f"; done
+# The lookup-history snippet (GET /lookups) changes dnsmasq's logging, so dnsmasq restarts without it.
+lk=0
+for f in /tmp/dnsmasq*.d/netsim-lookups.conf; do [ -e "$f" ] && rm -f "$f" && lk=1; done
+rm -f /var/run/dnsmasq/netsim-lookups.log
+[ "$lk" = 1 ] && /etc/init.d/dnsmasq restart >/dev/null 2>&1
 
 # Reservations made by netsim. A private delta dir, so nobody else's uncommitted dhcp changes get committed.
 SAVE=/tmp/netsim-uninstall.uci

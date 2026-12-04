@@ -17,14 +17,27 @@ import { mcpClient } from "./helpers.mjs";
 
 const SPEC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../docs/openapi.yaml");
 const EXPECTED = [
-  "get_status", "list_devices", "list_presets", "apply_preset", "set_conditions", "start_outage", "block_host",
-  "break_dns", "switch_uplink", "kick_wifi_client", "run_scenario", "stop_scenario", "remove_rule", "reset_network",
-  "get_event_log", "extend_rule", "list_scenarios", "name_device", "get_dhcp", "rotate_ips", "reserve_ip",
-  "remove_reservation",
+  "get_overview", "get_status", "list_devices", "recent_lookups", "clear_lookups", "list_presets", "save_preset",
+  "delete_preset", "apply_preset", "set_conditions", "start_outage", "block_host", "break_dns", "switch_uplink",
+  "get_uplink", "modem_action", "restore_uplink", "kick_wifi_client", "get_wifi", "set_wifi_txpower", "restart_wifi",
+  "turn_off_router", "turn_on_router", "run_scenario", "stop_scenario", "get_scenario", "save_scenario",
+  "delete_scenario", "remove_rule", "reset_network", "get_event_log", "extend_rule", "list_scenarios", "name_device",
+  "forget_device_name", "get_dhcp", "rotate_ips", "reserve_ip", "remove_reservation",
 ];
+
+// Operations in docs/openapi.yaml that no tool calls, each with the reason.
+const NOT_A_TOOL = {
+  "GET /health": "liveness check without a token; every tool call already reports an unreachable router",
+  "POST /login": "trades the panel password for the token; the MCP server is given the token (NETSIM_TOKEN)",
+  "POST /password": "sets the panel password; a human's decision, never an AI's",
+  "GET /rules": "the same rule views as get_status, which also has the counters and warnings",
+  "GET /presets/{name}": "list_presets returns every preset with its values",
+};
 
 let spec;
 let listed; // name -> inputSchema from tools/list
+let instructions; // from the initialize result
+let overviewCall; // tools/call get_overview
 
 before(async () => {
   // Parsed with Ruby's YAML, as rig/test_panel.py does (no YAML dependency in node_modules).
@@ -34,6 +47,8 @@ before(async () => {
   spec = JSON.parse(out);
   const { client, close } = await mcpClient({ baseUrl: null, token: null });
   const { tools } = await client.listTools();
+  instructions = client.getInstructions();
+  overviewCall = await client.callTool({ name: "get_overview", arguments: {} });
   await close();
   listed = Object.fromEntries(tools.map((t) => [t.name, t]));
 });
@@ -143,8 +158,41 @@ test("impairing tools require duration_s (1-3600) and offer hold only as an opti
   }
 });
 
+test("every operation in docs/openapi.yaml is reached by a tool, or listed in NOT_A_TOOL with a reason", () => {
+  const ops = [];
+  for (const [p, item] of Object.entries(spec.paths))
+    for (const m of ["get", "post", "put", "patch", "delete"]) if (item[m]) ops.push(`${m.toUpperCase()} ${p}`);
+  const reached = new Set(TOOLS.filter((t) => !t.local).map((t) => `${t.method} ${t.path}`));
+  const missing = ops.filter((o) => !reached.has(o) && !NOT_A_TOOL[o]);
+  assert.deepEqual(missing, [], `no tool for: ${missing.join(", ")}`);
+  const stale = Object.keys(NOT_A_TOOL).filter((o) => !ops.includes(o) || reached.has(o));
+  assert.deepEqual(stale, [], `NOT_A_TOOL lists operations that are not in the spec or have a tool: ${stale.join(", ")}`);
+  for (const [o, why] of Object.entries(NOT_A_TOOL)) assert.ok(why.length > 20, `${o}: give a reason`);
+});
+
+test("the overview (server instructions and get_overview) names only tools that exist, and most of them", async () => {
+  const { OVERVIEW } = await import("../dist/overview.js");
+  assert.equal(instructions, OVERVIEW, "initialize must send the overview as instructions");
+  assert.ok(!overviewCall.isError);
+  assert.equal(overviewCall.content[0].text, OVERVIEW, "get_overview must return the same text");
+  const named = new Set([...OVERVIEW.matchAll(/\b([a-z]+(?:_[a-z]+)+)\b/g)].map((m) => m[1]).filter((n) => /^(get|list|apply|set|start|block|break|switch|modem|restore|kick|restart|turn|run|stop|save|delete|remove|extend|reset|name|forget|recent|clear|rotate|reserve)_/.test(n)));
+  const tools = new Set(TOOLS.map((t) => t.name));
+  const argWords = new Set(["block_doh", "modem_restart"]); // argument and value names that look like tool names
+  const unknown = [...named].filter((n) => !tools.has(n) && !argWords.has(n));
+  assert.deepEqual(unknown, [], `the overview names tools that don't exist: ${unknown.join(", ")}`);
+  const unnamed = TOOLS.map((t) => t.name).filter((n) => n !== "get_overview" && !named.has(n));
+  assert.deepEqual(unnamed, [], `the overview doesn't mention: ${unnamed.join(", ")}`);
+  const lines = OVERVIEW.split("\n").length;
+  assert.ok(lines >= 60 && lines <= 120, `overview is ${lines} lines; keep it 60-120`);
+});
+
 for (const t of TOOLS) {
   test(`${t.name}: ${t.method} ${t.path} matches docs/openapi.yaml`, (ctx) => {
+    if (t.local) {
+      assert.equal(bodyArgs(t).length, 0, "a local tool takes no arguments");
+      ctx.skip("answered by the MCP server itself");
+      return;
+    }
     const found = specOp(t.method, t.path);
     if (!found) {
       assert.ok(t.pending, `${t.method} ${t.path} is not in openapi.yaml and the tool is not marked pending`);
@@ -182,7 +230,7 @@ for (const t of TOOLS) {
       return;
     }
     const flatBody = flat(bodySchema);
-    if (rb.required && sent.length === 0) problems.push("the spec requires a body; the tool sends none");
+    if (rb.required && sent.length === 0 && !t.fixedBody) problems.push("the spec requires a body; the tool sends none");
     if (!flatBody.properties || Object.keys(flatBody.properties).length === 0) {
       // Placeholder in the spec (501 endpoint). Fields are guessed from REQUIREMENTS.md; checked once the spec has them.
       assert.equal(t.contract, "guessed", `${t.name}: spec body has no properties but the tool is not marked guessed`);
@@ -195,8 +243,15 @@ for (const t of TOOLS) {
       if (!s) problems.push(`${parts.join(".")} (arg ${arg}) is not in the request body schema`);
       else problems.push(...compat(schema.properties[arg], s, parts.join(".")));
     }
+    // Fixed body fields must exist in the spec with an allowed value.
+    for (const [k, v] of Object.entries(t.fixedBody ?? {})) {
+      const sp = at(bodySchema, [k]);
+      if (!sp) problems.push(`fixed field ${k} is not in the request body schema`);
+      else if (enumOf(sp) && !enumOf(sp).includes(v)) problems.push(`fixed ${k}=${JSON.stringify(v)} not in spec enum`);
+    }
     // Fields the spec requires must be required by the tool.
     for (const r of flatBody.required ?? []) {
+      if (t.fixedBody && r in t.fixedBody) continue;
       const arg = sent.find((a) => bodyPath(t, a).join(".") === r);
       if (!arg) problems.push(`spec requires ${r}; the tool does not send it`);
       else if (!required.includes(arg)) problems.push(`spec requires ${r}; the tool's ${arg} is optional`);

@@ -194,6 +194,14 @@ export class NetsimClient {
         res.status,
         isJson ? data : undefined,
       );
+    if (res.status === 409 && re?.code === "would_cut_requester")
+      throw new NetsimError(
+        `The router refused ${what}: ${res.status} ${detail}. Nothing was changed: netsim never cuts the connection of ` +
+          "the device that sends the request (safety rule S1). Send it from another device, e.g. one on a LAN cable.",
+        "router",
+        res.status,
+        isJson ? data : undefined,
+      );
     throw new NetsimError(`The router refused ${what}: ${res.status} ${detail}`, "router", res.status, isJson ? data : undefined);
   }
 }

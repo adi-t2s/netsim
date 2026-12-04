@@ -198,6 +198,7 @@ function describeRule(r, devName, up) {
 		else if (r.mode === 'random') title = 'Random drops, ' + pr.min_s + '–' + pr.max_s + ' s';
 		else if (r.mode === 'no_internet') title = 'No internet, Wi-Fi stays up';
 		else if (r.mode === 'brownout') { title = 'Brownout'; detail = condSummary(r.applied); }
+		else if (r.mode === 'large_packets') { title = 'Large data gets stuck'; detail = 'packets over ' + pr.max_bytes + ' bytes vanish'; }
 		else title = 'Outage ' + r.mode;
 	} else if (r.kind === 'block') {
 		const d = r.dest || pr;
@@ -205,7 +206,7 @@ function describeRule(r, devName, up) {
 			(d.proto && d.proto !== 'any' ? ' ' + d.proto.toUpperCase() : '');
 		if (r.mode === 'kill_established')
 			title = pr.repeat_every_s ? 'Cut open connections every ' + pr.repeat_every_s + ' s' : 'Cut open connections';
-		else title = 'Block, ' + MODE_WORDS[r.mode];
+		else title = pr.down_s ? 'Blocked ' + pr.down_s + ' s, then open ' + pr.up_s + ' s' : 'Blocked';
 		detail = where;
 	} else if (r.kind === 'dns') {
 		title = 'DNS: ' + dnsTitle(pr);
@@ -244,10 +245,10 @@ function describeRule(r, devName, up) {
 const DNS_WORDS = { timeout: 'lookups time out', nxdomain: 'no such domain', servfail: 'server error', slow: 'slow lookups' };
 function dnsTitle(p) { return p.mode === 'slow' ? 'lookups ' + num(p.delay_ms / 1000) + ' s late' : DNS_WORDS[p.mode] || p.mode; }
 function dnsWhere(p) {
-	return (p.domains ? p.domains.join(', ') : 'every name') + (p.block_doh ? ', encrypted DNS blocked' : '');
+	return (p.domains ? p.domains.join(', ') : 'every name') + (p.fail_pct ? (p.sticky ? ', some names (' + p.fail_pct + '%)' : ', ' + p.fail_pct + '% of lookups') : '') + (p.block_doh ? ', encrypted DNS blocked' : '');
 }
 
-const OUT_WORDS = { drop: 'drop everything', flap: 'flapping', random: 'random drops', brownout: 'a brownout', no_internet: 'no internet, Wi-Fi up' };
+const OUT_WORDS = { drop: 'drop everything', flap: 'flapping', random: 'random drops', brownout: 'a brownout', no_internet: 'no internet, Wi-Fi up', large_packets: 'large data gets stuck' };
 
 // One scenario step in plain words, without its length.
 function stepWords(s) {
@@ -255,7 +256,12 @@ function stepWords(s) {
 	switch (s.action) {
 	case 'conditions': return b.preset ? presetTitle(b.preset) + (b.overrides ? ', adjusted' : '') : 'Conditions: ' + (condSummary(b) || 'custom');
 	case 'outage': return 'Outage' + (b.mode ? ': ' + (OUT_WORDS[b.mode] || b.mode) : '');
-	case 'block': return (b.mode === 'kill_established' ? 'Cut connections to ' : 'Block ') + toWhere(b.dest);
+	case 'block': return (b.mode === 'kill_established' ? 'Cut connections to ' : 'Block ') + toWhere(b.dest) + (b.down_s ? ', on and off' : '');
+	case 'power': return 'Turn the router off' + (b.duration_s ? ' for ' + durWords(b.duration_s) : '');
+	case 'wifi_kick': return b.mac === 'all' ? 'Kick every device off Wi-Fi' : 'Kick a device off Wi-Fi';
+	case 'wifi_txpower': return 'Wi-Fi power ' + b.dbm + ' dBm';
+	case 'wifi_restart': return 'Restart Wi-Fi';
+	case 'uplink': return b.action === 'kill' ? (b.uplink === 'wan' ? 'Ethernet' : '4G') + ' connection off' : b.action === 'restore' ? (b.uplink === 'wan' ? 'Ethernet' : 'Connection') + ' back' : 'Internet connection: ' + (b.action || 'change');
 	case 'dns': return 'DNS: ' + dnsTitle(b) + (b.domains ? ' for ' + b.domains.join(', ') : '');
 	case 'dhcp_rotate': return 'Change IP addresses' + (b.every_s ? ' every ' + durWords(b.every_s) : '');
 	case 'wait': return 'No change';
@@ -274,7 +280,8 @@ function logMessage(ev, devName, rn) {
 	let m;
 	switch (ev.action) {
 	case 'conditions.apply': m = 'Applied ' + (ev.preset ? presetTitle(ev.preset) : 'custom conditions') + ' to ' + tgt(); break;
-	case 'outage.start': m = 'Started ' + ({ drop: 'a full drop', flap: 'flapping', random: 'random drops', brownout: 'a brownout', no_internet: 'no internet (Wi-Fi stays up)' }[ev.mode] || ev.mode) + ' for ' + tgt(); break;
+	case 'outage.start': m = 'Started ' + ({ drop: 'a full drop', flap: 'flapping', random: 'random drops', brownout: 'a brownout', no_internet: 'no internet (Wi-Fi stays up)',
+		large_packets: 'large data getting stuck (over ' + p.max_bytes + ' bytes)' }[ev.mode] || ev.mode) + ' for ' + tgt(); break;
 	case 'dns.start': m = 'Started a DNS fault (' + dnsTitle(p) + ') on ' + dnsWhere(p) + ' for ' + tgt(); break;
 	case 'dhcp.rotate_start': m = 'Started IP changes ' + (p.every_s ? 'every ' + durWords(p.every_s) : 'once') + ' for ' + tgt(); break;
 	case 'dhcp.rotate': m = R + ': ' + ev.moved + (ev.moved === 1 ? ' device gets' : ' devices get') + ' a new IP' + (ev.pool_full ? '; no free address for ' + ev.pool_full.map(devName).join(', ') : ''); break;
@@ -285,18 +292,19 @@ function logMessage(ev, devName, rn) {
 	case 'scenario.delete': m = 'Deleted scenario ' + presetTitle(ev.name); break;
 	case 'scenario.start': m = 'Started scenario ' + presetTitle(ev.scenario) + ' (' + durWords(ev.total_s) + ') for ' + tgt(); break;
 	case 'scenario.step': m = presetTitle(ev.scenario) + ', step ' + ev.step + ' of ' + ev.steps + ': ' + stepWords({ action: ev.step_action, body: ev.body }) +
-		' for ' + durWords(ev.hold_s) + (ev.note ? ' (' + ev.note + ')' : '') + (ev.error ? '. Failed: ' + ev.error : ''); break;
+		' for ' + durWords(ev.hold_s) + (ev.note ? ' (' + ev.note + ')' : '') + (ev.error ? (ev.skipped ? '. Skipped: ' : '. Failed: ') + ev.error : ''); break;
 	case 'scenario.finish': m = 'Scenario ' + presetTitle(ev.scenario) + ' finished'; break;
 	case 'scenario.stop': m = 'Scenario ' + presetTitle(ev.scenario) + ' stopped at step ' + ev.step + ' of ' + ev.steps +
 		(ev.reason === 'reset' ? ' by a network reset' : ev.reason === 'error' ? ' after an error: ' + ev.error + '. Network reset' : '. Network reset'); break;
 	case 'block.start':
 		m = (ev.mode === 'kill_established' ? (p.repeat_every_s ? 'Cutting open connections every ' + p.repeat_every_s + ' s' : 'Cut open connections')
-			: 'Blocked (' + (MODE_WORDS[ev.mode] || ev.mode) + ')') + ' to ' + toWhere((ev.dest && ev.dest.dest) || p.dest || '?') + ' for ' + tgt();
+			: 'Blocked') + ' to ' + toWhere((ev.dest && ev.dest.dest) || p.dest || '?') + ' for ' + tgt();
 		if (ev.flows_marked != null) m += ', ' + ev.flows_marked + ' connections cut';
 		break;
 	case 'block.cut': m = 'Cut ' + ev.flows_marked + ' open connections (' + R + ')'; break;
 	case 'power.off': m = 'Router turned off for ' + tgt() + (p.boot_s != null ? ', ' + p.boot_s + ' s boot' : ''); break;
-	case 'wifi.kick': m = 'Kicked ' + devName(ev.mac) + ' off Wi-Fi' + (ev.associated === false ? ' (it was not connected)' : '') + (ev.rule ? ' (' + R + ')' : ''); break;
+	case 'wifi.kick': if (ev.mac === 'all') { m = 'Kicked ' + (ev.kicked || []).length + ' devices off Wi-Fi'; break; }
+		m = 'Kicked ' + devName(ev.mac) + ' off Wi-Fi' + (ev.associated === false ? ' (it was not connected)' : '') + (ev.rule ? ' (' + R + ')' : ''); break;
 	case 'wifi.kick_start': m = 'Started kicking ' + devName(p.mac) + ' off Wi-Fi every ' + durWords(p.repeat_every_s); break;
 	case 'wifi.txpower': m = 'Wi-Fi power set to ' + p.dbm + ' dBm'; break;
 	case 'wifi.restart': m = 'Restarted Wi-Fi' + (ev.clients_disconnected != null ? ', ' + ev.clients_disconnected + ' devices disconnected' : ''); break;
@@ -310,7 +318,8 @@ function logMessage(ev, devName, rn) {
 	case 'rule.remove': m = 'Removed ' + R; break;
 	case 'rule.expired': m = R + ' ended: time is up'; break;
 	case 'rule.extend': m = 'Extended ' + R + (ev.hold ? ' until reset' : ''); break;
-	case 'outage.phase': m = R + (ev.phase === 'down' ? ': connection dropped' : ': connection back'); break;
+	case 'outage.phase': m = R + (MODE_WORDS[ev.mode] && ev.mode !== 'kill_established' ? (ev.phase === 'down' ? ': blocked again' : ': open again')
+		: ev.phase === 'down' ? ': connection dropped' : ': connection back'); break;
 	case 'reset': m = 'Network reset: every change removed'; break;
 	case 'preset.save': m = 'Saved preset ' + ev.name; break;
 	case 'preset.delete': m = 'Deleted preset ' + ev.name; break;
@@ -450,7 +459,7 @@ function showErr(errEl, e, scope) {
 	if (e.status && !e.net) t += ' Nothing was changed.';
 	msg(errEl, t, 'err');
 	const f = fieldEl(e.field, scope);
-	if (f) { f.setAttribute(AI, 'true'); if (f.focus && f !== document.activeElement && f.tagName !== 'DIV') f.focus(); }
+	if (f) { f.setAttribute(AI, 'true'); for (let d = f.closest('details'); d; d = d.parentElement.closest('details')) d.open = true; if (f.focus && f !== document.activeElement && f.tagName !== 'DIV') f.focus(); }
 }
 
 // Run an action: busy button, inline errors, warnings the API attached to a 200.
@@ -479,8 +488,6 @@ function localErr(field, message) { return new ApiError({ field, message }); }
 function durBody() {
 	const v = radio('dur');
 	const b = v === 'hold' ? { hold: true } : { duration_s: +v };
-	const l = $('label').value.trim();
-	if (l) b.label = l;
 	return b;
 }
 
@@ -567,6 +574,7 @@ function paint() {
 	renderPill();
 	renderRules();
 	renderQuick();
+	renderAuto();
 	renderDevices();
 	renderRouter();
 }
@@ -599,7 +607,7 @@ function renderScen(list) {
 			el('div', { class: 'r-time' }, x.bar, x.left), el('div', { class: 'r-act' }, x.stop));
 	}
 	x.s = sc;
-	x.title.textContent = 'Scenario: ' + presetTitle(sc.name) + (sc.label ? ' (' + sc.label + ')' : '');
+	x.title.textContent = 'Scenario: ' + scTitle(sc.name) + (sc.label ? ' (' + sc.label + ')' : '');
 	x.detail.textContent = targetWords(sc.target, devName) + ', step ' + sc.step + ' of ' + sc.steps + ': ' + (sc.note || stepWords(((scens[sc.name] || {}).steps || [])[sc.step - 1] || { action: sc.action }));
 	place(list, x.li, 0);
 	return 1;
@@ -712,7 +720,7 @@ const isDrops = (r) => r.kind === 'outage' && (r.mode === 'flap' || r.mode === '
 const isCut = (r) => r.kind === 'block' && r.mode === 'kill_established' && r.params && r.params.repeat_every_s && (r.params.dest || '') === '0.0.0.0/0';
 
 function presetOptions(sel, cur) {
-	const opts = [el('option', { value: '', text: 'Normal' })];
+	const opts = [el('option', { value: '', text: 'Normal speed' })];
 	for (const n of Object.keys(presets)) opts.push(el('option', { value: n, text: presetTitle(n) }));
 	if (cur && !presets[cur]) opts.push(el('option', { value: cur, text: cur === '__custom' ? 'Custom' : presetTitle(cur) }));
 	sel.replaceChildren(...opts);
@@ -722,7 +730,7 @@ const CUTS = ['', '5', '15', '30', '60', '300'];
 
 // Per-device drops: offline for a while, online for a while, repeating.
 const DROPS = [
-	['', 'Off', null],
+	['', 'No drops', null],
 	['f5/25', '5 s offline every 30 s', { mode: 'flap', down_s: 5, up_s: 25 }],
 	['f10/50', '10 s offline every minute', { mode: 'flap', down_s: 10, up_s: 50 }],
 	['f30/270', '30 s offline every 5 min', { mode: 'flap', down_s: 30, up_s: 270 }],
@@ -739,6 +747,8 @@ function dropsLabel(r) {
 }
 function cutLabel(v) { return !v ? 'Off' : v % 60 === 0 ? v / 60 + ' min' : v + ' s'; }
 
+const DEV_SHOWN = 6;
+let devAll = false;
 function renderDevices() {
 	const box = $('devices'), seen = new Set();
 	for (const d of devices) {
@@ -752,7 +762,7 @@ function renderDevices() {
 		x.name.placeholder = d.hostname || 'Name this device';
 		x.name.setAttribute('aria-label', 'Name for ' + d.ip);
 		x.ren.setAttribute('aria-label', 'Rename ' + nm);
-		x.ip.textContent = d.ip;
+		x.ip.textContent = nm === d.ip ? '' : d.ip;
 		x.mac.textContent = d.mac;
 		x.conn.textContent = d.connection === 'wireless' ? 'Wi-Fi' : 'Wired';
 		x.seen.textContent = d.note ? 'Not seen recently' : '';
@@ -762,7 +772,7 @@ function renderDevices() {
 			if (document.activeElement !== x.q || x.q.value !== qv) { presetOptions(x.q, qv); x.q.value = qv; }
 			const blocked = rulesFor(d, isDrop).length > 0;
 			x.sw.setAttribute('aria-checked', String(!blocked));
-			x.swText.textContent = blocked ? 'Blocked' : 'On';
+			x.swText.textContent = blocked ? 'Blocked' : 'Online';
 			const dr = rulesFor(d, isDrops).pop();
 			const dv = dr ? dropsValue(dr) : '';
 			if (document.activeElement !== x.drops || x.drops.value !== dv) {
@@ -789,11 +799,24 @@ function renderDevices() {
 		x.q.setAttribute('aria-label', 'Connection quality for ' + nm);
 		x.sw.setAttribute('aria-label', 'Internet for ' + nm);
 		x.drops.setAttribute('aria-label', 'Drops for ' + nm);
+		x.optBtn.setAttribute('aria-label', (x.more.hidden ? 'More options for ' : 'Close options for ') + nm);
 		x.cutGrp.setAttribute('aria-label', 'Cut open connections for ' + nm);
 		place(box, x.row, seen.size - 1);
 		rowEls.set(d.mac, x);
 	}
 	for (const [m, x] of rowEls) if (!seen.has(m)) { x.row.remove(); rowEls.delete(m); }
+	// More than DEV_SHOWN devices: the rest wait behind "Show N more", so a busy router doesn't make the page long.
+	let i = 0;
+	for (const d of devices) { const x = rowEls.get(d.mac); if (x) x.row.hidden = !devAll && i++ >= DEV_SHOWN; }
+	let more = $('dev-more');
+	if (!more) {
+		more = el('button', { type: 'button', class: 'btn ghost small', id: 'dev-more' });
+		more.addEventListener('click', () => { devAll = !devAll; renderDevices(); });
+		box.after(more);
+	}
+	more.hidden = devices.length <= DEV_SHOWN;
+	more.textContent = devAll ? 'Show fewer' : 'Show ' + (devices.length - DEV_SHOWN) + ' more';
+	for (const m of lkOpen) { const x = rowEls.get(m); if (x) renderSites(x); }
 	$('dev-empty').hidden = devices.length > 0;
 	renderWhoDevs();
 }
@@ -841,7 +864,7 @@ function makeRow(mac) {
 	x.mac = el('span', { class: 'd-mac' });
 	x.conn = el('span', { class: 'tag' });
 	x.seen = el('span', { class: 'muted small' });
-	x.state = el('p', { class: 'd-state' });
+	x.state = el('span', { class: 'd-state' });
 	x.q = el('select', { 'data-f': 'preset' });
 	x.drops = el('select', { 'data-f': 'mode' });
 	x.swText = el('span');
@@ -851,16 +874,28 @@ function makeRow(mac) {
 	x.cutGrp.append(x.other);
 	for (const v of CUTS) addCut(x, v);
 	x.err = el('p', { class: 'err', role: 'alert' });
+	x.sitesBtn = el('button', { type: 'button', class: 'linkish small sites-btn', 'aria-expanded': 'false', text: 'What it’s talking to' });
+	x.sites = el('div', { class: 'sites', hidden: '' });
+	x.sitesBtn.addEventListener('click', () => toggleSites(x));
+	// One line: name, IP and state | quality | drops | internet | Options. The rest opens under Options.
+	x.optBtn = el('button', { type: 'button', class: 'btn ghost small d-opt', 'aria-expanded': 'false', text: 'Options' });
+	x.more = el('div', { class: 'd-more', hidden: '' },
+		el('div', { class: 'd-meta' }, x.ren, x.name, x.mac, x.conn, x.seen),
+		el('div', { class: 'd-c' }, el('span', { class: 'd-l', text: 'Cut open connections' }), x.cutGrp),
+		el('div', { class: 'd-sites' }, x.sitesBtn, x.sites));
 	x.row = el('div', { class: 'dev' },
-		el('div', { class: 'd-id' },
-			el('div', { class: 'd-name' }, x.title, x.ren, x.name),
-			el('div', { class: 'd-meta' }, x.ip, x.mac, x.conn, x.seen),
-			x.state),
-		el('label', { class: 'd-c' }, el('span', { class: 'd-l', text: 'Quality' }), x.q),
-		el('label', { class: 'd-c' }, el('span', { class: 'd-l', text: 'Drops' }), x.drops),
-		el('div', { class: 'd-c' }, el('span', { class: 'd-l', text: 'Internet' }), x.sw),
-		el('div', { class: 'd-c d-cut' }, el('span', { class: 'd-l', text: 'Cut open connections' }), x.cutGrp),
-		x.err);
+		el('div', { class: 'd-main' },
+			el('div', { class: 'd-id' },
+				el('div', { class: 'd-name' }, x.title),
+				el('div', { class: 'd-sub' }, x.ip, x.state)),
+			x.q, x.drops, x.sw, x.optBtn),
+		x.more, x.err);
+	x.optBtn.addEventListener('click', () => {
+		const open = x.more.hidden;
+		x.more.hidden = !open;
+		x.optBtn.setAttribute('aria-expanded', String(open));
+		x.optBtn.textContent = open ? 'Close' : 'Options';
+	});
 	x.ren.addEventListener('click', () => editName(x, true));
 	x.name.addEventListener('change', () => nameDevice(x));
 	x.name.addEventListener('blur', () => editName(x, false));
@@ -918,6 +953,121 @@ function setDrops(x) {
 		() => replaceRule(serverRulesFor(d, isDrops), b && (() => api('POST', '/outage', b))));
 }
 
+// -- what a device is talking to (GET /lookups) and blocking one of those names
+
+let lookups = null, lkOpen = new Set(), lkForm = null;
+
+async function loadLookups() {
+	lookups = await api('GET', '/lookups');
+	for (const mac of lkOpen) { const x = rowEls.get(mac); if (x) renderSites(x); }
+}
+
+function toggleSites(x) {
+	const open = x.sites.hidden;
+	x.sites.hidden = !open;
+	x.sitesBtn.setAttribute('aria-expanded', String(open));
+	if (open) { lkOpen.add(x.d.mac); renderSites(x); loadLookups().catch((e) => { x.sites.textContent = e.message; }); }
+	else lkOpen.delete(x.d.mac);
+}
+
+function agoWords(iso) {
+	const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
+	return s < 60 ? 'just now' : s < 3600 ? Math.round(s / 60) + ' min ago' : Math.round(s / 3600) + ' h ago';
+}
+
+// Block rules on this name that reach this device (aimed at it, or at everyone).
+const blocksOn = (name, mac) => (state ? state.rules : []).filter((r) => r.kind === 'block' && r.mode !== 'kill_established' &&
+	((r.dest && r.dest.dest) || (r.params || {}).dest) === name && (!r.target || !r.target.devices || r.target.devices.some((d) => d === mac)));
+
+function renderSites(x) {
+	if (x.sites.hidden) return;
+	if (lkForm && lkForm.x === x && x.sites.contains(lkForm.box)) return;   // don't rebuild under an open form
+	const dev = lookups && lookups.devices.find((d) => d.mac === x.d.mac);
+	const kids = [];
+	if (!lookups) kids.push(el('p', { class: 'muted small', text: 'Loading…' }));
+	else if (!lookups.enabled) kids.push(el('p', { class: 'muted small', text: lookups.note }));
+	else if (!dev || !dev.lookups.length) kids.push(el('p', { class: 'muted small', text: 'Nothing yet. Names appear here a few seconds after the device looks them up. Devices that use their own secure DNS do not show.' }));
+	else {
+		const sortSeg = seg('lks' + (++lkSeq), [['data', 'Most data first'], ['new', 'Newest first']], lkSort, 'Sort');
+		sortSeg.addEventListener('change', (e) => { lkSort = e.target.value; renderSites(x); });
+		kids.push(el('p', { class: 'muted small', text: 'Names this device looked up. Block one to see what the app does when that service is down.' }), sortSeg);
+		const ul = el('ul', { class: 'site-list' });
+		const list = lkSort === 'data' ? dev.lookups.slice().sort((a, b) => (b.bytes || 0) - (a.bytes || 0)) : dev.lookups;
+		for (const l of list) {
+			const on = blocksOn(l.name, x.d.mac);
+			const li = el('li', { class: 'site' + (on.length ? ' blocked' : '') },
+				el('span', { class: 'site-n', text: l.name }),
+				el('span', { class: 'muted small', text: agoWords(l.last_seen) + (l.bytes ? ' · ' + sizeWords(l.bytes) : '') }));
+			if (on.length) {
+				const b = el('button', { type: 'button', class: 'btn small', text: 'Unblock' });
+				b.addEventListener('click', () => unblockSite(x, on));
+				li.append(el('span', { class: 'site-tag', text: on[0]._seq ? 'Blocking…' : 'Blocked' }), b);
+			} else {
+				const b = el('button', { type: 'button', class: 'btn small', text: 'Block…' });
+				b.addEventListener('click', () => openBlockForm(x, l.name, li));
+				li.append(b);
+			}
+			ul.append(li);
+		}
+		kids.push(ul);
+	}
+	kids.push(el('p', { class: 'err', role: 'alert' }));
+	x.sites.replaceChildren(...kids);
+}
+
+let lkSeq = 0, lkSort = 'data';
+function sizeWords(b) { return b < 1e3 ? b + ' B' : b < 1e6 ? Math.round(b / 1e3) + ' KB' : b < 1e9 ? num(b / 1e6) + ' MB' : num(b / 1e9) + ' GB'; }
+function seg(name, opts, cur, label) {
+	return el('div', { class: 'seg small-seg', role: 'radiogroup', 'aria-label': label },
+		...opts.map(([v, t]) => el('label', {}, el('input', Object.assign({ type: 'radio', name, value: v }, v === cur ? { checked: '' } : {})), el('span', { text: t }))));
+}
+
+// Block form: how (always, or blocked a few seconds every so often), for how long, and a tick for all devices.
+// Whether the app sees a time-out or an instant failure is picked at random (the user's choice: keep it simple).
+const BLOCK_HOW = { keep: null, b10: [10, 50], b30: [30, 90] };
+function openBlockForm(x, name, li) {
+	if (lkForm) lkForm.box.remove();
+	const n = ++lkSeq, rv = (k) => { const i = lkForm.box.querySelector('input[name="' + k + n + '"]:checked'); return i && i.value; };
+	const durs = [['60', '1 min'], ['300', '5 min'], ['900', '15 min'], ['hold', 'Until I unblock it']];
+	const dur0 = durs.some((o) => o[0] === radio('dur')) ? radio('dur') : '300';
+	const all = el('input', { type: 'checkbox' });
+	const go = el('button', { type: 'button', class: 'btn small block-go', text: 'Block', 'aria-label': 'Block ' + name });
+	const cancel = el('button', { type: 'button', class: 'btn ghost small', text: 'Cancel' });
+	const box = el('div', { class: 'site-form' },
+		seg('how' + n, [['keep', 'Keep blocked'], ['b10', 'Blocked 10 s every minute'], ['b30', 'Blocked 30 s every 2 min']], 'keep', 'How to block'),
+		seg('dur' + n, durs, dur0, 'For how long'),
+		el('label', { class: 'chk' }, all, ' Block it for every device, not just this one'),
+		el('div', { class: 'actions' }, go, cancel));
+	lkForm = { x, box };
+	const close = () => { box.remove(); lkForm = null; renderSites(x); };
+	cancel.addEventListener('click', close);
+	go.addEventListener('click', async () => {
+		const b = { dest: name, mode: Math.random() < 0.5 ? 'blackhole' : 'refuse' };
+		if (!all.checked) b.target = { devices: [x.d.mac] };
+		const d = rv('dur');
+		if (d === 'hold') b.hold = true; else b.duration_s = +d;
+		const oo = BLOCK_HOW[rv('how')];
+		if (oo) Object.assign(b, { down_s: oo[0], up_s: oo[1] });
+		box.remove(); lkForm = null;
+		const out = x.sites.querySelector(':scope > .err');
+		await run(null, out, () => optimistic({ add: fakeRule('block', b) }, () => api('POST', '/block', b)), x.sites);
+		renderSites(x);
+	});
+	li.after(box);
+	box.querySelector('input').focus();
+}
+
+async function unblockSite(x, list) {
+	const ids = new Set(list.map((r) => r.id));
+	const out = x.sites.querySelector(':scope > .err');
+	await run(null, out, () => optimistic({ hide: (r) => ids.has(r.id) }, async () => {
+		let j = null;
+		for (const r of list) if (!r._seq) j = await api('DELETE', '/rules/' + r.id);
+		return j;
+	}), x.sites);
+	renderSites(x);
+}
+
 function setCut(x, v) {
 	const d = x.d;
 	const b = v ? Object.assign({ mode: 'kill_established', dest: '0.0.0.0/0', repeat_every_s: +v, target: { devices: [d.mac] } }, durBody()) : null;
@@ -964,7 +1114,7 @@ function renderWhoDevs() {
 
 // The values below are the source of truth; the controls show them. A preset's own numbers stay exact until edited.
 const dq = { lat: 0, jit: 0, loss: 0 };
-const advSel = () => qsa('#adv input, #adv select');
+const advSel = () => qsa('#adv-more input, #adv-more select');
 
 function setNum(i, v) { if (document.activeElement !== i) i.value = v; }
 
@@ -1108,6 +1258,16 @@ async function deletePreset() {
 
 // -- scheduled drops
 
+// One-tap patterns: fill the fields (the user still presses Start drops). [label, mode, drop s, every s]
+const SD_PRESETS = [['Blips: 2 s every 20 s', 'flap', 2, 20], ['5 s every minute', 'flap', 5, 60],
+	['30 s every 2 min', 'flap', 30, 120], ['Random, about 10 s a minute', 'random', 10, 60]];
+function sdPresets() {
+	const { X, Y, mode } = sdRead();
+	$('sd-pre').replaceChildren(...SD_PRESETS.map(([t, m, y, x]) => el('button', { type: 'button', class: 'chip', text: t,
+		'aria-pressed': String(m === mode && y === Y && x === X),
+		onclick: () => { $('sd-y').value = y; $('sd-x').value = x; qsa('input[name="sdmode"]').forEach((r) => { r.checked = r.value === m; }); sdDraw(); } })));
+}
+
 function sdRead() {
 	const X = Math.floor(+$('sd-x').value), Y = Math.floor(+$('sd-y').value);
 	const mode = radio('sdmode');
@@ -1124,6 +1284,7 @@ function sdDraw() {
 	else if (mode === 'flap') t = 'Offline for ' + Y + ' s, then online for ' + (X - Y) + ' s, repeating. Starts with a drop.';
 	else { const p = randomParams(X, Y); t = 'Drops of ' + p.min_s + ' to ' + p.max_s + ' s at random times, about one every ' + X + ' s. The strip shows one example.'; }
 	$('sd-desc').textContent = t;
+	sdPresets();
 }
 
 async function startDrops() {
@@ -1190,6 +1351,59 @@ async function quickStart(lv) {
 	} finally { ps.forEach(pendEnd); }
 }
 
+// Automatic tests: built-in scenarios (router/files/scenarios.json) that mix everything over time.
+const AUTO = [
+	['auto_cafe', 'Busy café Wi-Fi', 'Crowded Wi-Fi, a weak signal, everyone kicked off once, short drops.'],
+	['auto_commute', 'On the move', '4G fades to 2G, a tunnel with no signal, a new IP address, then back.'],
+	['auto_power', 'Power cut', 'The router goes off and boots, DNS is slow, devices get new IPs.'],
+	['auto_dns', 'DNS trouble', 'Slow lookups, then some names fail, then none answer.'],
+	['auto_chaos', 'Everything goes wrong', 'All of the above, with three power cuts along the way.'],
+];
+
+const AUTO_UP = [
+	['auto_failover', 'Cable drops, 4G takes over', 'On the cable, then a gap and 4G for two minutes, then back.'],
+	['auto_flipflop', 'Back and forth', 'Flips between the cable and 4G every half a minute.'],
+	['auto_weak_backup', 'Weak backup', 'The cable goes and the 4G backup is poor, fades to 3G and drops out.'],
+];
+// Sets of one-tap scenario cards: Automatic tests (Quick start) and Switch automatically (Internet connection).
+const AUTO_SETS = [[AUTO, 'at', 'quick'], [AUTO_UP, 'us', 'uplink']];
+
+function renderAuto() {
+	const sc = state && state.scenario, cur = sc && sc.name;
+	for (const [list, p, card] of AUTO_SETS) {
+		const box = $(p + '-list');
+		if (!box) continue;
+		if (!box.childElementCount) for (const [id, name, desc] of list) {
+			const t = el('span', { class: 'qs-t muted small' });
+			const b = el('button', { type: 'button', class: 'qs-b', 'aria-pressed': 'false', 'data-sc': id },
+				el('span', { class: 'qs-n', text: name }), el('span', { class: 'qs-d', text: desc }), t);
+			b.addEventListener('click', () => autoStart(id, b, p, card));
+			box.append(b);
+		}
+		for (const b of box.children) {
+			const id = b.dataset.sc, def = scens[id];
+			b.querySelector('.qs-t').textContent = def ? durWords(def.total_s) : '';
+			b.setAttribute('aria-pressed', String(cur === id));
+			b.disabled = !!cur && cur !== id;
+		}
+		const mine = cur && list.some(([id]) => id === cur);
+		$(p + '-stop').hidden = $(p + '-state').hidden = !mine;
+		if (mine) $(p + '-state').textContent = 'Running, step ' + sc.step + ' of ' + sc.steps + (sc.note ? ': ' + sc.note : '') + '. Stop resets the network.';
+	}
+}
+
+async function autoStart(id, btn, p, card) {
+	if (state && state.scenario) return;
+	const def = scens[id], st = (def && def.steps[0]) || {};
+	const scen = { name: id, target: null, step: 1, steps: def ? def.steps.length : 1, total_s: def && def.total_s,
+		remaining_s: def && def.total_s, step_remaining_s: st.hold_s, note: st.note, action: st.action };
+	await run(btn, $(p + '-err'), () => optimistic({ scen }, () => api('POST', '/scenarios/' + id + '/run', {})), $(card));
+}
+
+async function autoStop(p, card) {
+	await run(null, $(p + '-err'), () => optimistic({ scen: null, hide: () => true }, () => api('POST', '/scenarios/stop')), $(card));
+}
+
 async function quickStop() {
 	await run(null, $('qs-err'), () => optimistic({ hide: isQuick }, async () => {
 		let j = null;
@@ -1202,10 +1416,10 @@ async function quickStop() {
 
 async function outage(btn, mode, extra) {
 	await run(null, $('o-err'), () => {
-		const b = Object.assign({ mode }, extra);
+		const b = Object.assign({ mode }, durBody(), extra);   // an extra duration_s (Offline 30 s) wins over For how long
+		if (b.duration_s) delete b.hold;
 		const t = whoTarget();
 		if (t) b.target = t;
-		Object.assign(b, durBody());
 		return optimistic({ add: fakeRule('outage', b) }, () => api('POST', '/outage', b));
 	}, $('outages'));
 }
@@ -1265,6 +1479,8 @@ async function startDns() {
 			if (ds.length > 32) throw localErr('domains', 'At most 32 domains.');
 			b.domains = ds;
 		}
+		const pc = $('dns-pct').value;
+		if (pc) { b.fail_pct = parseInt(pc.replace('s', ''), 10); if (pc[0] === 's') b.sticky = true; }
 		if ($('dns-doh').checked) b.block_doh = true;
 		const t = whoDevs();
 		if (t) b.target = t;
@@ -1292,6 +1508,7 @@ async function loadScens() {
 	scJs = js;
 	msg($('sc-err'), '');
 	setScens(j.scenarios || {});
+	renderAuto();
 }
 
 function setScens(all) {
@@ -1304,13 +1521,15 @@ function setScens(all) {
 	scRunState();
 }
 
+const scTitle = (n) => { const a = AUTO.concat(AUTO_UP).find(([id]) => id === n); return a ? a[1] : presetTitle(n); };
+
 function scItem(n, sc) {
 	const x = { sig: JSON.stringify(sc), inputs: {}, err: el('p', { class: 'err', role: 'alert' }), run: el('button', { class: 'btn primary small', text: 'Run' }) };
 	let t = 0;
 	const steps = sc.steps.map((s) => el('li', {}, el('time', { text: fmtDur((t += s.hold_s) - s.hold_s) }), stepWords(s) + ', ' + durWords(s.hold_s) + (s.note ? ': ' + s.note : '')));
 	const ps = sc.params || {};
 	x.li = el('li', { class: 'sc' },
-		el('div', { class: 'sc-top' }, el('strong', { text: presetTitle(n) }), el('span', { class: 'tag', text: sc.builtin ? 'Built in' : 'Custom' }),
+		el('div', { class: 'sc-top' }, el('strong', { text: scTitle(n) }), el('span', { class: 'tag', text: sc.builtin ? 'Built in' : 'Custom' }),
 			el('span', { class: 'muted small', text: durWords(sc.total_s) + ', ' + steps.length + (steps.length > 1 ? ' steps' : ' step') })),
 		sc.description ? el('p', { class: 'small', text: sc.description }) : null,
 		...Object.keys(ps).map((k) => el('label', {}, presetTitle(k) + (ps[k].description ? ': ' + ps[k].description : ''),
@@ -1318,14 +1537,13 @@ function scItem(n, sc) {
 		el('details', {}, el('summary', { text: 'Steps' }), el('ol', { class: 'sc-steps' }, ...steps)),
 		el('div', { class: 'actions' }, x.run, el('button', { class: 'btn ghost small', text: sc.builtin ? 'Copy' : 'Edit', onclick: () => scEdit(n, sc) })), x.err);
 	x.run.onclick = () => run(null, x.err, () => {
-		const b = { params: {} }, t = whoDevs(), l = $('label').value.trim();
+		const b = { params: {} }, t = whoDevs();
 		for (const k in x.inputs) if (!(b.params[k] = x.inputs[k].value.trim())) throw localErr('params.' + k, 'Enter a value, for example ' + x.inputs[k].placeholder + '.');
 		if (!Object.keys(ps).length) delete b.params;
 		if (t) b.target = t;
-		if (l) b.label = l;
 		// Shown as running at step 1 until the router answers.
 		const st = sc.steps[0] || {}, el_ = server ? (performance.now() - server.fetched) / 1000 : 0;
-		const scen = { name: n, target: b.target || null, label: l || undefined, step: 1, steps: sc.steps.length, total_s: sc.total_s,
+		const scen = { name: n, target: b.target || null, step: 1, steps: sc.steps.length, total_s: sc.total_s,
 			remaining_s: sc.total_s + el_, step_remaining_s: (st.hold_s || 0) + el_, note: st.note, action: st.action };
 		return optimistic({ scen }, () => api('POST', '/scenarios/' + n + '/run', b));
 	}, x.li).then(scRunState);
@@ -1432,18 +1650,40 @@ function renderDhcp(j) {
 		: "No DHCP pool is set up for the LAN, so IPs can't be changed.";
 	$('dh-rot').disabled = !p.configured;
 	$('dh-hint').textContent = 'A free address in ' + j.subnet + ', not ' + j.router + '. Outside the pool it can\'t clash with other devices.';
-	$('dh-res').replaceChildren(...j.reservations.map((r) => {
-		const rm = el('button', { class: 'btn ghost small danger', text: 'Remove', 'aria-label': 'Remove reserved IP ' + r.ip });
-		rm.onclick = () => armed(rm, 'Tap again to remove') && dhOptimistic(withRes(r.mac, null), $('dh-err'), () => api('DELETE', '/dhcp/reservations/' + r.mac));
-		return row(devLabel(r.mac, r.name), r.ip, r.mac, el('button', { class: 'btn ghost small', text: 'Edit', 'aria-label': 'Edit reserved IP ' + r.ip, onclick: () => dhEdit(r) }), rm);
-	}));
-	if (!j.reservations.length) $('dh-res').append(el('li', { class: 'muted small', text: 'None yet.' }));
-	// A reserved lease that isn't in netsim's list was set up outside netsim: shown, not editable here.
-	$('dh-leases').replaceChildren(...j.leases.map((l) => row(devLabel(l.mac, l.hostname), l.ip, l.mac, l.reserved
-		? el('span', { class: 'tag', text: mine.has(l.mac) ? 'Reserved' : 'Reserved outside netsim' })
-		: el('button', { class: 'btn ghost small', text: 'Reserve', 'aria-label': 'Reserve ' + l.ip, onclick: () => dhEdit(l) }))));
-	if (!j.leases.length) $('dh-leases').append(el('li', { class: 'muted small', text: 'No leases right now.' }));
+	dhList();
 	dhDevs();
+}
+
+// One list: every device with a lease or a reservation. Reserved ones first. Over DH_SHOWN, a search box
+// appears and the rest wait behind "Show N more".
+const DH_SHOWN = 6;
+let dhAll = false;
+function dhList() {
+	const j = dh;
+	if (!j) return;
+	const by = new Map();
+	for (const l of j.leases) by.set(l.mac, { mac: l.mac, ip: l.ip, host: l.hostname, outside: l.reserved });
+	for (const r of j.reservations) by.set(r.mac, Object.assign(by.get(r.mac) || { mac: r.mac, host: r.name }, { ip: r.ip, res: r, outside: false }));
+	const all = [...by.values()].map((e) => Object.assign(e, { name: devLabel(e.mac, e.host) }))
+		.sort((a, b) => (!!b.res - !!a.res) || a.name.localeCompare(b.name, undefined, { numeric: true }));
+	const q = $('dh-find').value.trim().toLowerCase();
+	$('dh-find').hidden = all.length <= DH_SHOWN && !q;
+	const found = q ? all.filter((e) => (e.name + ' ' + e.ip + ' ' + e.mac).toLowerCase().includes(q)) : all;
+	const shown = dhAll || q ? found : found.slice(0, DH_SHOWN);
+	$('dh-list').replaceChildren(...shown.map((e) => {
+		const li = el('li', { class: 'dh-row' }, el('span', { text: e.name }), el('span', { text: e.ip }), el('span', { class: 'muted small dh-mac', text: e.mac }));
+		if (e.res) {
+			const rm = el('button', { class: 'btn ghost small danger', text: 'Remove', 'aria-label': 'Remove reserved IP ' + e.ip });
+			rm.onclick = () => armed(rm, 'Tap again to remove') && dhOptimistic(withRes(e.mac, null), $('dh-err'), () => api('DELETE', '/dhcp/reservations/' + e.mac));
+			li.append(el('button', { class: 'btn ghost small', text: 'Edit', 'aria-label': 'Edit reserved IP ' + e.ip, onclick: () => dhEdit(e.res) }), rm);
+		} else if (e.outside) li.append(el('span', { class: 'tag', text: 'Reserved outside netsim' }));
+		else li.append(el('button', { class: 'btn ghost small', text: 'Reserve', 'aria-label': 'Reserve ' + e.ip + ' for ' + e.name, onclick: () => reserveNow(e) }));
+		return li;
+	}));
+	if (!shown.length) $('dh-list').append(el('li', { class: 'muted small', text: q ? 'No device matches.' : 'No devices right now.' }));
+	const more = $('dh-more');
+	more.hidden = q || found.length <= DH_SHOWN;
+	more.textContent = dhAll ? 'Show fewer' : 'Show ' + (found.length - DH_SHOWN) + ' more';
 }
 
 function dhDevs() {
@@ -1463,13 +1703,22 @@ function dhEdit(r) {
 	if (sel.value !== r.mac) { sel.value = '-'; $('dh-mac').value = r.mac; }
 	$('dh-mac-l').hidden = sel.value !== '-';
 	$('dh-ip').value = r.ip; $('dh-name').value = r.name || '';
-	$('dh-cancel').hidden = false;
+	$('dh-box').hidden = false; $('dh-add').hidden = true;
+	$('dh-save').textContent = r.name !== undefined || (dh && dh.reservations.some((x) => x.mac === r.mac)) ? 'Save' : 'Reserve IP';
+	$('dh-box').scrollIntoView({ block: 'nearest' });
 	$('dh-ip').focus();
 }
 
 function dhReset() {
 	$('dh-dev').value = $('dh-ip').value = $('dh-name').value = $('dh-mac').value = '';
-	$('dh-cancel').hidden = $('dh-mac-l').hidden = true;
+	$('dh-mac-l').hidden = $('dh-box').hidden = true;
+	$('dh-add').hidden = false;
+}
+
+// One tap: keep the device on the IP it has now.
+async function reserveNow(e) {
+	msg($('dh-err'), 'Reserved ' + e.ip + ' for ' + e.name + '.', 'ok');
+	await dhOptimistic(withRes(e.mac, { mac: e.mac, ip: e.ip }), $('dh-err'), () => api('PUT', '/dhcp/reservations/' + e.mac, { ip: e.ip }));
 }
 
 async function reserve() {
@@ -1537,8 +1786,8 @@ function renderPower() {
 async function powerOff() {
 	const b = $('po-off');
 	if (!armed(b, 'Tap again to turn off')) return;
-	const off = radio('pooff'), l = $('label').value.trim();
-	const body = Object.assign({ state: 'off', boot_s: +radio('poboot') }, off === 'hold' ? { hold: true } : { duration_s: +off }, l ? { label: l } : {});
+	const off = radio('pooff');
+	const body = Object.assign({ state: 'off', boot_s: +radio('poboot') }, off === 'hold' ? { hold: true } : { duration_s: +off });
 	const fake = Object.assign(fakeRule('power', body), { phase: 'off', phase_remaining_s: body.duration_s || null });
 	await run(null, $('po-err'), () => optimistic({ add: fake }, () => api('POST', '/power', body)), $('power'));
 }
@@ -1651,8 +1900,7 @@ async function modemMode(mode) {
 
 async function modemRestart(btn, mode) {
 	if (mode === 'reset' && !armed(btn, 'Tap again to reboot')) return;
-	const body = { action: 'modem_restart', mode, duration_s: 15 }, l = $('label').value.trim();
-	if (l) body.label = l;
+	const body = { action: 'modem_restart', mode, duration_s: 15 };
 	await run(null, $('mo-err'), () => optimistic({ add: Object.assign(fakeRule('uplink', body), { mode: 'modem_restart' }) },
 		() => api('POST', '/uplink', body)), $('modem'));
 }
@@ -1696,9 +1944,23 @@ function renderWifi() {
 	rg.max = String(max);
 	if (document.activeElement !== rg && !rg.dataset.touched && now != null) rg.value = String(Math.round(now));
 	$('wf-dbm-o').textContent = dbmWords(+rg.value);
+	wfPresets();
 	const v = upView(), wifiUp = v && v.active && uplinkKind(v.uplinks[v.active], v.active) === 'wifi';
 	$('wf-note').textContent = (wifiUp ? 'This router gets its internet over Wi-Fi too, so a Wi-Fi restart or very low power also drops its internet for a moment. ' : '') +
 		'From a device on Wi-Fi you can\'t kick yourself, restart Wi-Fi or go to 5 dBm or less: use a cable for those.';
+}
+
+// One-tap Wi-Fi choices: they fill the fields; Kick / Set power still sends them. [label, kept off s, repeat s]
+const WF_KICKS = [['Kick once', 0, ''], ['Kick, keep off 30 s', 30, ''], ['Kick every minute', 0, 60], ['Kick every 5 min', 0, 300]];
+const WF_POWER = [['Full signal', 20], ['Reduced range', 12], ['Weak, about one room', 7], ['Very weak, at the edge', 3]];
+function wfPresets() {
+	const ban = +$('wf-ban').value || 0, ev = $('wf-every').value.trim(), dbm = +$('wf-dbm').value, max = +$('wf-dbm').max || 20;
+	$('wf-kpre').replaceChildren(...WF_KICKS.map(([t, b, e]) => el('button', { type: 'button', class: 'chip', text: t,
+		'aria-pressed': String(b === ban && String(e) === ev),
+		onclick: () => { $('wf-ban').value = b; $('wf-every').value = e; wfPresets(); } })));
+	$('wf-ppre').replaceChildren(...WF_POWER.map(([t, d]) => el('button', { type: 'button', class: 'chip', text: t,
+		'aria-pressed': String(Math.min(d, max) === dbm),
+		onclick: () => { const r = $('wf-dbm'); r.value = Math.min(d, max); r.dataset.touched = '1'; $('wf-dbm-o').textContent = dbmWords(+r.value); wfPresets(); } })));
 }
 
 async function kick() {
@@ -1732,8 +1994,7 @@ async function restartWifi() {
 	const b = $('wf-restart');
 	if (!armed(b, 'Tap again to restart')) return;
 	msg($('wf-err'), 'Restarting Wi-Fi: devices drop off and reconnect within 5–15 s.', 'ok');
-	const body = {}, l = $('label').value.trim();
-	if (l) body.label = l;
+	const body = {};
 	await run(null, $('wf-err'), () => api('POST', '/wifi/restart', body).then((j) => {
 		msg($('wf-err'), 'Wi-Fi restarted' + (j.clients_disconnected != null ? ', ' + j.clients_disconnected + ' devices disconnected' : '') + '. They reconnect within 5–15 s.', 'ok');
 		return j;
@@ -1899,6 +2160,7 @@ function start() {
 			await f().catch((e) => { scJs = dhJs = null; if (e.status) msg($(id), "Couldn't load " + what + ': ' + e.message, 'err'); });
 	}, 10000, g);
 	loop(pollLog, 2000, g);
+	loop(async () => { if (lkOpen.size && !lkForm) await loadLookups().catch(() => {}); }, 5000, g);
 }
 
 $('token-form').addEventListener('submit', async (e) => {
@@ -1987,8 +2249,16 @@ $('q-del').addEventListener('click', deletePreset);
 for (const id of ['sd-x', 'sd-y']) $(id).addEventListener('input', sdDraw);
 for (const r of qsa('input[name="sdmode"]')) r.addEventListener('change', sdDraw);
 $('qs-stop').addEventListener('click', quickStop);
+$('at-stop').addEventListener('click', () => autoStop('at', 'quick'));
+$('us-stop').addEventListener('click', () => autoStop('us', 'uplink'));
+$('o-big').addEventListener('click', (e) => outage(e.currentTarget, 'large_packets', { max_bytes: 1400 }));
 $('sd-start').addEventListener('click', startDrops);
 $('o-drop').addEventListener('click', (e) => outage(e.currentTarget, 'drop'));
+$('o-30').addEventListener('click', (e) => outage(e.currentTarget, 'drop', { duration_s: 30 }));
+$('o-120').addEventListener('click', (e) => outage(e.currentTarget, 'drop', { duration_s: 120 }));
+$('o-blip').addEventListener('click', (e) => outage(e.currentTarget, 'flap', { down_s: 1, up_s: 9 }));
+$('o-long').addEventListener('click', (e) => outage(e.currentTarget, 'flap', { down_s: 30, up_s: 30 }));
+$('o-short').addEventListener('click', (e) => outage(e.currentTarget, 'random', { min_s: 1, max_s: 3, avg_interval_s: 20 }));
 $('o-brown').addEventListener('click', (e) => outage(e.currentTarget, 'brownout'));
 $('o-flap').addEventListener('click', (e) => outage(e.currentTarget, 'flap', { down_s: 5, up_s: 5 }));
 $('o-rand').addEventListener('click', (e) => outage(e.currentTarget, 'random', { min_s: 2, max_s: 15, avg_interval_s: 60 }));
@@ -2007,6 +2277,9 @@ for (const r of qsa('input[name="dhm"]')) r.addEventListener('change', () => { $
 $('dh-rot').addEventListener('click', rotate);
 $('dh-save').addEventListener('click', reserve);
 $('dh-cancel').addEventListener('click', dhReset);
+$('dh-add').addEventListener('click', () => { dhReset(); $('dh-box').hidden = false; $('dh-add').hidden = true; $('dh-save').textContent = 'Reserve IP'; $('dh-dev').focus(); });
+$('dh-find').addEventListener('input', dhList);
+$('dh-more').addEventListener('click', () => { dhAll = !dhAll; dhList(); });
 $('dh-dev').addEventListener('change', () => {
 	const mac = $('dh-dev').value, ip = $('dh-ip');
 	$('dh-mac-l').hidden = mac !== '-';
@@ -2027,7 +2300,8 @@ for (const r of qsa('input[name="momode"]')) r.addEventListener('change', () => 
 $('mo-radio').addEventListener('click', (e) => modemRestart(e.currentTarget, 'radio'));
 $('mo-reset').addEventListener('click', (e) => modemRestart(e.currentTarget, 'reset'));
 $('wf-refresh').addEventListener('click', () => run($('wf-refresh'), $('wf-err'), loadWifi));
-$('wf-dbm').addEventListener('input', () => { $('wf-dbm').dataset.touched = '1'; $('wf-dbm-o').textContent = dbmWords(+$('wf-dbm').value); });
+$('wf-dbm').addEventListener('input', () => { $('wf-dbm').dataset.touched = '1'; $('wf-dbm-o').textContent = dbmWords(+$('wf-dbm').value); wfPresets(); });
+for (const id of ['wf-ban', 'wf-every']) $(id).addEventListener('input', wfPresets);
 $('wf-kick').addEventListener('click', kick);
 $('wf-power').addEventListener('click', setPower);
 $('wf-restart').addEventListener('click', restartWifi);

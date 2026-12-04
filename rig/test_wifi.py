@@ -119,6 +119,7 @@ class L_Live(unittest.TestCase):
     def test_409_without_an_access_point(self):
         t0 = time.time()
         for path, body in [("/wifi/kick", {"mac": MAC}),
+                           ("/wifi/kick", {"mac": "all"}),
                            ("/wifi/kick", {"mac": MAC, "repeat_every_s": 10, "duration_s": 30, "label": "x"}),
                            ("/wifi/txpower", {"dbm": 5, "duration_s": 30}),
                            ("/wifi/txpower", {"dbm": 5, "radio": "radio0", "hold": True}),
@@ -144,6 +145,8 @@ class L_Live(unittest.TestCase):
                  ("/wifi/txpower", {"dbm": "low"}, "invalid_type"),
                  ("/wifi/txpower", {"dbm": 5, "radio": "radio0$(reboot)"}, "invalid_value"),
                  ("/wifi/txpower", {"dbm": 5, "hold": "yes"}, "invalid_type"),
+                 ("/wifi/kick", {"mac": "all", "repeat_every_s": 10, "duration_s": 30}, "invalid_value"),
+                 ("/wifi/kick", {"mac": "ALL"}, "invalid_value"),
                  ("/wifi/restart", {"radio": 5}, "invalid_value"),
                  ("/wifi/restart", {"now": True}, "unknown_field")]
         for path, body, want in cases:
@@ -284,6 +287,69 @@ class L2_GuardWithStandIn(unittest.TestCase):
     def test_wifi_requester_may_do_safe_things(self):
         code, data = api("POST", "/wifi/kick", {"mac": "02:00:5e:10:00:99"}, node="client-a")
         self.assertEqual((code, data["error"]["code"]), (404, "not_associated"), data)
+
+    def test_kick_all_skips_the_requester(self):
+        # From the wired client-b: every Wi-Fi client (client-a) is kicked, once, no rule.
+        code, data = api("POST", "/wifi/kick", {"mac": "all", "ban_s": 2}, node="client-b")
+        self.assertEqual(code, 200, data)
+        self.assertEqual((data["id"], data["kicked"], data["ban_s"]), (None, [self.mac_a], 2), data)
+        self.assertEqual(data["applied"]["kicks"], 1)
+        self.assertIn('"addr":"%s"' % self.mac_a, self.fake_log().replace(" ", ""))
+        self.assertEqual(api("GET", "/rules")[1]["rules"], [])
+        ev = [e for e in api("GET", "/log")[1]["events"] if e["action"] == "wifi.kick"][-1]
+        self.assertEqual((ev["mac"], ev["kicked"]), ("all", [self.mac_a]), ev)
+        # From client-a, the only Wi-Fi client: it is the requester, so nobody is kicked (S1), and it's not a 409.
+        before = self.fake_log()
+        code, data = api("POST", "/wifi/kick", {"mac": "all"}, node="client-a")
+        self.assertEqual((code, data.get("kicked")), (200, []), data)
+        self.assertEqual(self.fake_log(), before, "the requester was kicked")
+        code, data = api("POST", "/wifi/kick", {"mac": "all", "repeat_every_s": 10, "duration_s": 30}, node="client-b")
+        self.assertEqual((code, data["error"]["field"]), (400, "repeat_every_s"), data)
+
+    def run_scenario(self, node, steps, body=None):
+        """Save and run a scenario from `node`; wait until it ends. Returns (run answer, its scenario.step events)."""
+        t0 = api("GET", "/status")[1]["time"]
+        code, d = api("PUT", "/scenarios/t_wifi", {"steps": steps})
+        self.assertEqual(code, 200, d)
+        self.addCleanup(api, "DELETE", "/scenarios/t_wifi")
+        code, run = api("POST", "/scenarios/t_wifi/run", body, node=node)
+        deadline = time.time() + sum(s["hold_s"] for s in steps) + 10
+        while time.time() < deadline and api("GET", "/status")[1]["scenario"] is not None:
+            time.sleep(0.3)
+        events = [e for e in api("GET", "/log")[1]["events"] if e["ts"] > t0]
+        return (code, run), events
+
+    def test_scenario_wifi_kick_acts_as_the_starter(self):
+        steps = [{"action": "wifi_kick", "body": {"mac": "all"}, "hold_s": 1}, {"action": "wait", "hold_s": 1}]
+        # Started by client-b (wired): client-a is kicked. The run-time target is not added to the step.
+        (code, run), ev = self.run_scenario("client-b", steps, {"target": {"devices": ["192.168.8.11"]}})
+        self.assertEqual(code, 200, run)
+        step = [e for e in ev if e["action"] == "scenario.step"][0]
+        self.assertNotIn("target", step["body"], step)
+        self.assertIsNone(step.get("error"), step)
+        kicks = [e for e in ev if e["action"] == "wifi.kick"]
+        self.assertEqual([k["kicked"] for k in kicks], [[self.mac_a]], kicks)
+        # Started by client-a (a Wi-Fi client): the step acts as client-a, which is not kicked.
+        (code, run), ev = self.run_scenario("client-a", steps)
+        self.assertEqual(code, 200, run)
+        kicks = [e for e in ev if e["action"] == "wifi.kick"]
+        self.assertEqual([k["kicked"] for k in kicks], [[]], kicks)
+
+    def test_scenario_wifi_restart_step(self):
+        before = self.fake_log()
+        steps = [{"action": "wifi_restart", "body": {}, "hold_s": 3}]
+        (code, run), ev = self.run_scenario("client-b", steps)
+        self.assertEqual(code, 200, run)
+        step = [e for e in ev if e["action"] == "scenario.step"][0]
+        self.assertIsNone(step.get("error"), step)
+        self.assertIn("down radio0", self.fake_log()[len(before):])
+        # Started from a Wi-Fi client, the restart would cut the starter: refused, so an optional step is skipped.
+        (code, run), ev = self.run_scenario("client-a", [{"action": "wifi_restart", "hold_s": 1, "optional": True},
+                                                          {"action": "wait", "hold_s": 1}])
+        self.assertEqual(code, 200, run)
+        step = [e for e in ev if e["action"] == "scenario.step"][0]
+        self.assertIs(step.get("skipped"), True, step)
+        self.assertIn("Wi-Fi", step["error"])
 
 
 if __name__ == "__main__":

@@ -342,6 +342,28 @@ class PowerRig(unittest.TestCase):
         self.assertTrue(wait_until(lambda: api_ok(), 30, 1), "controller did not come back")
         self.assertIsNone(power_rule())
 
+    def test_10_scenario_step_acts_as_the_starter(self):
+        # A power step turns the router off as if the client that started the run had asked: that client keeps
+        # its API (S1), everyone else gets nothing. A run-time target is not added to the step.
+        code, d = api("PUT", "/scenarios/t_power", {"steps": [
+            {"action": "power", "body": {"state": "off", "boot_s": 0}, "hold_s": 6, "note": "power cut"},
+            {"action": "wait", "hold_s": 2}]})
+        self.assertEqual(code, 200, d)
+        self.addCleanup(api, "DELETE", "/scenarios/t_power")
+        code, d = api("POST", "/scenarios/t_power/run", {"target": {"devices": [B]}})
+        self.assertEqual(code, 200, d)
+        r = power_rule()
+        self.assertIsNotNone(r, d)
+        self.assertEqual(r["params"]["requester"]["ip"], A)
+        self.assertNotEqual(r["target"].get("devices"), [B], "the run-time target was added to the power step")
+        self.assertTrue(api_ok(), "S1: the client that started the run lost the API")
+        self.assertFalse(pings("client-b", X), "client-b still has internet")
+        self.assertFalse(pings("client-b", ROUTER), "router answers client-b")
+        # The step ends: power comes back (boot_s 0), then the scenario finishes.
+        self.assertTrue(wait_until(lambda: bridge_table() is None, 10, 0.5), "not back on after the step")
+        self.assertTrue(wait_until(lambda: status()["scenario"] is None, 10, 0.5))
+        self.assert_normal("after the power step")
+
 
 # ---- the real router -----------------------------------------------------------------------------------------
 

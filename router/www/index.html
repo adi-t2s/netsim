@@ -48,26 +48,29 @@
 <p class="muted small">One tap makes every device's internet worse. Pick another level to switch, or Stop to go back to normal.</p>
 <div class="qs" id="qs-levels" role="group" aria-label="Quick start levels"></div>
 <p id="qs-err" class="err" role="alert"></p>
+<h3 class="qs-h">Automatic tests</h3>
+<p class="muted small">Each test changes things by itself for 5 or 10 minutes: speed, drops, DNS, Wi-Fi, IP addresses, even a power cut. The device you use now keeps this panel.</p>
+<div class="qs" id="at-list" role="group" aria-label="Automatic tests"></div>
+<p id="at-state" class="at-state" role="status" hidden></p>
+<div class="actions"><button class="btn ghost small" id="at-stop" hidden>Stop the test</button></div>
+<p id="at-err" class="err" role="alert"></p>
 </section>
 
 <section class="card for-strip" aria-labelledby="h-for">
 <div class="for-row">
 <div>
-<h2 id="h-for">For how long</h2>
+<h2 id="h-for">How long changes last</h2>
+<p class="muted small">Anything you start below switches itself off after this time.</p>
 <div class="seg" id="dur" role="radiogroup" aria-label="For how long" data-f="duration_s">
 <label><input type="radio" name="dur" value="60"><span>1 min</span></label>
 <label><input type="radio" name="dur" value="300" checked><span>5 min</span></label>
 <label><input type="radio" name="dur" value="900"><span>15 min</span></label>
 <label><input type="radio" name="dur" value="3600"><span>1 hour</span></label>
-<label><input type="radio" name="dur" value="hold"><span>Hold</span></label>
+<label><input type="radio" name="dur" value="hold"><span>Until I stop it</span></label>
 </div>
 </div>
-<div class="label-field">
-<label for="label" class="h-label">Label <span class="muted">(optional)</span></label>
-<input id="label" type="text" maxlength="64" placeholder="e.g. checkout test" data-f="label">
 </div>
-</div>
-<p id="hold-warn" class="hold-warn" hidden>Hold never expires. The change stays until you remove it or press Reset network.</p>
+<p id="hold-warn" class="hold-warn" hidden>"Until I stop it" never ends by itself. The change stays until you remove it in Active now or press Reset network.</p>
 </section>
 
 <section class="card" aria-labelledby="h-dev">
@@ -83,14 +86,18 @@
 <h2 id="h-q">Network quality</h2>
 <fieldset class="who" id="who">
 <legend>Who</legend>
-<label class="radio"><input type="radio" name="who" value="all" checked> All devices</label>
-<label class="radio"><input type="radio" name="who" value="pick"> Pick devices</label>
+<div class="seg small-seg" role="radiogroup" aria-label="Who">
+<label><input type="radio" name="who" value="all" checked><span>All devices</span></label>
+<label><input type="radio" name="who" value="pick"><span>Pick devices</span></label>
+<label><input type="radio" name="who" value="dest"><span>A destination</span></label>
+</div>
 <div id="who-devs" class="who-devs" data-f="target.devices" hidden></div>
-<label class="radio"><input type="radio" name="who" value="dest"> A destination</label>
 <input id="who-dest" type="text" placeholder="IP, range like 10.0.0.0/8, or domain" data-f="target.dest" hidden spellcheck="false">
 </fieldset>
 <div class="presets" id="presets" role="group" aria-label="Presets"></div>
 <p id="preset-desc" class="muted small"></p>
+<details class="adv" id="q-custom">
+<summary>Custom settings</summary>
 <div class="sliders">
 <div class="sl"><span class="lbl">Delay</span><div class="seg small-seg span23" role="radiogroup" aria-label="Delay shape">
 <label><input type="radio" name="dmode" value="const" checked><span>Constant</span></label>
@@ -112,26 +119,28 @@
 <div class="sl"><label for="s-up">Upload</label><input type="range" id="s-up" min="0" max="100" step="1" value="100"><span class="nu"><input type="number" id="n-up" min="0" step="any" placeholder="No cap" data-f="up_kbit" aria-label="Upload cap"><select id="u-up" aria-label="Upload cap unit"><option value="0.001">bit/s</option><option value="1">kbit/s</option><option value="1000" selected>Mbit/s</option></select></span></div>
 <p id="q-note" class="muted small"></p>
 </div>
-<details class="adv">
-<summary>Advanced</summary>
-<p class="muted small">Empty boxes use the sliders. Latency here is one way.</p>
-<div class="grid2" id="adv">
-<label>Download latency, ms<input type="number" min="0" max="5000" data-f="down_latency_ms"></label>
-<label>Upload latency, ms<input type="number" min="0" max="5000" data-f="up_latency_ms"></label>
-<label>Download jitter, ms<input type="number" min="0" max="5000" data-f="down_jitter_ms"></label>
-<label>Upload jitter, ms<input type="number" min="0" max="5000" data-f="up_jitter_ms"></label>
-<label>Download loss, %<input type="number" min="0" max="100" step="0.1" data-f="down_loss_pct"></label>
-<label>Upload loss, %<input type="number" min="0" max="100" step="0.1" data-f="up_loss_pct"></label>
-<label>Corruption, %<input type="number" min="0" max="100" step="0.1" data-f="corrupt_pct"></label>
-<label>Duplication, %<input type="number" min="0" max="100" step="0.1" data-f="duplicate_pct"></label>
-<label>Reordering, %<input type="number" min="0" max="100" step="0.1" data-f="reorder_pct"></label>
-<label>Long-tail delay<select data-f="delay_dist"><option value="">Off</option><option value="pareto">Pareto</option><option value="paretonormal">Pareto-normal</option></select></label>
-<label>Bit errors<select data-f="ber" id="ber"><option value="">Off</option></select></label>
-<p class="span2 muted small" id="adv-note"></p>
+<details class="adv" id="adv-more">
+<summary>More: each direction, jitter, damaged packets</summary>
+<p class="muted small">Leave a box empty to use the settings above. Delay here is one way.</p>
+<div class="mx" id="adv">
+<span></span><span class="mx-h">Download</span><span class="mx-h">Upload</span>
+<span class="mx-l">Delay, ms</span><input type="number" min="0" max="5000" data-f="down_latency_ms" aria-label="Download delay, ms"><input type="number" min="0" max="5000" data-f="up_latency_ms" aria-label="Upload delay, ms">
+<span class="mx-l">Jitter, ms</span><input type="number" min="0" max="5000" data-f="down_jitter_ms" aria-label="Download jitter, ms"><input type="number" min="0" max="5000" data-f="up_jitter_ms" aria-label="Upload jitter, ms">
+<span class="mx-l">Loss, %</span><input type="number" min="0" max="100" step="0.1" data-f="down_loss_pct" aria-label="Download loss, %"><input type="number" min="0" max="100" step="0.1" data-f="up_loss_pct" aria-label="Upload loss, %">
 </div>
+<p class="mx-l">Damaged packets, %</p>
+<div class="mx3">
+<label>Corrupted<input type="number" min="0" max="100" step="0.1" data-f="corrupt_pct"></label>
+<label>Doubled<input type="number" min="0" max="100" step="0.1" data-f="duplicate_pct"></label>
+<label>Out of order<input type="number" min="0" max="100" step="0.1" data-f="reorder_pct"></label>
+</div>
+<div class="grid2">
+<label>Occasional very long delays<select data-f="delay_dist"><option value="">Off</option><option value="pareto">Pareto</option><option value="paretonormal">Pareto-normal</option></select></label>
+<label>Bit errors<select data-f="ber" id="ber"><option value="">Off</option></select></label>
+</div>
+<p class="muted small" id="adv-note"></p>
 </details>
 <div class="actions">
-<button class="btn primary" id="q-apply">Apply</button>
 <button class="btn ghost" id="q-save-open">Save as preset</button>
 <button class="btn ghost danger" id="q-del" hidden>Delete preset</button>
 </div>
@@ -140,6 +149,10 @@
 <input id="q-name" type="text" maxlength="32" placeholder="shop_wifi" data-f="name" spellcheck="false">
 <button class="btn primary" id="q-save">Save</button>
 <p class="muted small">Lower-case letters, digits, - and _.</p>
+</div>
+</details>
+<div class="actions">
+<button class="btn primary" id="q-apply">Apply</button>
 </div>
 <p id="q-msg" class="ok" role="status"></p>
 <p id="q-err" class="err" role="alert"></p>
@@ -162,6 +175,7 @@
 <label class="radio"><input type="radio" name="dnsn" value="list"> Only these domains (and subdomains)</label>
 <input id="dns-doms" type="text" placeholder="api.example.com, cdn.example.com" data-f="domains" hidden spellcheck="false" aria-label="Domains">
 </fieldset>
+<label class="inl">How often <select id="dns-pct"><option value="">Every lookup</option><option value="25">1 in 4 lookups, at random</option><option value="50">Half of lookups, at random</option><option value="s50">Some names, always the same ones</option></select></label>
 <label class="chk"><input type="checkbox" id="dns-doh"> Also block encrypted DNS (DoH, DoT), so apps can't go around it</label>
 <div class="actions"><button class="btn primary" id="dns-go">Start DNS fault</button></div>
 <p id="dns-err" class="err" role="alert"></p>
@@ -171,6 +185,7 @@
 <div class="col">
 <section class="card" aria-labelledby="h-sched" id="sched">
 <h2 id="h-sched">Scheduled drops</h2>
+<div class="presets" id="sd-pre" role="group" aria-label="Drop patterns"></div>
 <div class="grid2">
 <label>Who<select id="sd-who" data-f="target.devices"><option value="">All devices</option></select></label>
 <div class="seg small-seg" role="radiogroup" aria-label="Pattern">
@@ -195,10 +210,17 @@
 <button class="btn" id="o-flap">Flap: 5 s down, 5 s up</button>
 <button class="btn" id="o-rand">Random: 2–15 s, about every minute</button>
 <button class="btn" id="o-brown">Brownout</button>
+<button class="btn" id="o-big">Large data gets stuck</button>
+<button class="btn" id="o-30">Offline 30 s, then back</button>
+<button class="btn" id="o-120">Offline 2 min, then back</button>
+<button class="btn" id="o-blip">Blips: 1 s down every 10 s</button>
+<button class="btn" id="o-long">Long flaps: 30 s down, 30 s up</button>
+<button class="btn" id="o-short">Random short blips: 1–3 s, about every 20 s</button>
 </div>
 <p id="o-err" class="err" role="alert"></p>
 
-<h3>Block</h3>
+<details class="adv">
+<summary>Advanced: block an address or port</summary>
 <div class="grid2" id="block">
 <label class="span2">Destination<input id="b-dest" type="text" placeholder="IP, range or domain; 0.0.0.0/0 = all" data-f="dest" spellcheck="false"></label>
 <label>Port<input id="b-port" type="number" min="1" max="65535" placeholder="any" data-f="port"></label>
@@ -208,11 +230,12 @@
 <p class="muted small who-note" id="b-note">Applies to the devices picked in Who, or all devices.</p>
 <div class="actions"><button class="btn primary" id="b-go">Block</button></div>
 <p id="b-err" class="err" role="alert"></p>
+</details>
 </section>
 
-<section class="card" aria-labelledby="h-sc" id="scen">
-<div class="card-head"><h2 id="h-sc">Scenarios</h2><button class="btn ghost small" id="sc-new">New scenario</button></div>
-<p class="muted small">Scripted changes over time, for their own length. <span class="who-note"></span></p>
+<details class="card log-card" id="scen">
+<summary><h2 id="h-sc">Scenarios</h2> <span id="sc-sum" class="muted small">Scripted changes over time, including the automatic tests</span></summary>
+<div class="card-head"><p class="muted small">Scripted changes over time, for their own length. <span class="who-note"></span></p><button class="btn ghost small" id="sc-new">New scenario</button></div>
 <ul id="sc-list" class="sc-list"></ul>
 <p id="sc-err" class="err" role="alert"></p>
 <div id="sc-ed" class="sc-ed" hidden>
@@ -223,7 +246,7 @@
 <div class="actions"><button class="btn primary" id="sc-save">Save scenario</button><button class="btn ghost" id="sc-cancel">Cancel</button><button class="btn ghost danger" id="sc-del" hidden>Delete scenario</button></div>
 <p id="sc-ed-err" class="err" role="alert"></p>
 </div>
-</section>
+</details>
 </div>
 </div>
 
@@ -238,14 +261,18 @@
 <label><input type="radio" name="dhm" value="every"><span>Repeatedly</span></label>
 </div>
 <label class="inl" id="dh-every-l" hidden>Every <input id="dh-every" type="number" min="1" max="60" value="5" data-f="every_s"> minutes</label>
-<p class="note small">Devices get new addresses and their open connections break. A device moves at its next DHCP renewal (up to half its lease time) or when it reconnects; later changes land within a minute. The first change pauses DNS and DHCP for about 3 s.</p>
+<p class="note small">Devices get new addresses, and their open connections break. A device moves when it next renews or reconnects (up to half its lease time); later changes take under a minute.</p>
 <p class="muted small who-note"></p>
 <div class="actions"><button class="btn primary" id="dh-rot">Change IPs</button></div>
 <p id="dh-rot-err" class="err" role="alert"></p>
 </div>
 <div>
-<h3 class="first">Reserved IPs</h3>
-<ul id="dh-res" class="dh-list"></ul>
+<h3 class="first">Devices and their IPs</h3>
+<p class="muted small">Reserve keeps a device on the same IP every time it connects.</p>
+<input id="dh-find" type="search" placeholder="Find by name, IP or MAC" aria-label="Find a device" hidden>
+<ul id="dh-list" class="dh-list"></ul>
+<button class="btn ghost small" id="dh-more" hidden></button>
+<div id="dh-box" class="dh-box" hidden>
 <div class="grid2" id="dh-form">
 <label class="span2">Device<select id="dh-dev" data-f="mac"></select></label>
 <label class="span2" id="dh-mac-l" hidden>MAC address<input id="dh-mac" type="text" placeholder="aa:bb:cc:dd:ee:ff" data-f="mac"></label>
@@ -253,20 +280,13 @@
 <label>DNS name<input id="dh-name" type="text" maxlength="32" data-f="name" spellcheck="false" placeholder="Optional"></label>
 <p class="span2 muted small" id="dh-hint"></p>
 </div>
-<div class="actions"><button class="btn primary" id="dh-save">Reserve IP</button><button class="btn ghost" id="dh-cancel" hidden>Cancel</button></div>
+<div class="actions"><button class="btn primary" id="dh-save">Reserve IP</button><button class="btn ghost" id="dh-cancel">Cancel</button></div>
+</div>
+<button class="linkish small" id="dh-add">Reserve an IP for another device</button>
 <p id="dh-err" class="err" role="alert"></p>
-<h3>Devices with a lease</h3>
-<ul id="dh-leases" class="dh-list"></ul>
 </div>
 </div>
 </section>
-
-<details class="card log-card" id="log-card">
-<summary><h2 id="h-log">Event log</h2> <span id="log-sum" class="muted small"></span></summary>
-<div class="log-tools"><input id="log-filter" type="search" placeholder="Filter" aria-label="Filter the log"><button class="btn ghost small" id="log-copy">Copy as JSON</button></div>
-<ol id="log" class="log"></ol>
-<p id="log-msg" class="muted small" role="status"></p>
-</details>
 
 <div class="router-grid">
 <div class="stack">
@@ -302,6 +322,7 @@
 <p id="wf-status" class="small"></p>
 <div id="wf-body">
 <h3>Kick a device off</h3>
+<div class="presets" id="wf-kpre" role="group" aria-label="Kick patterns"></div>
 <div class="grid2">
 <label class="span2">Device<select id="wf-dev" data-f="mac"></select></label>
 <label>Kept off for, s<input id="wf-ban" type="number" min="0" max="60" value="0" data-f="ban_s"></label>
@@ -309,6 +330,7 @@
 </div>
 <div class="actions"><button class="btn" id="wf-kick">Kick</button></div>
 <h3>Signal strength</h3>
+<div class="presets" id="wf-ppre" role="group" aria-label="Signal levels"></div>
 <label class="range-l">Transmit power <output id="wf-dbm-o" for="wf-dbm"></output><input id="wf-dbm" type="range" min="0" max="20" step="1" value="20" data-f="dbm"></label>
 <div class="actions"><button class="btn" id="wf-power">Set power</button><button class="btn ghost" id="wf-restart">Restart Wi-Fi</button></div>
 <p id="wf-note" class="muted small"></p>
@@ -322,7 +344,13 @@
 <ul id="up-list" class="up-list"></ul>
 <h3>Use</h3>
 <div class="seg small-seg" role="radiogroup" aria-label="Which connection to use" id="up-use" data-f="uplink"></div>
-<p class="muted small">Auto uses whichever connection is up, preferring the one set first in the router. Picking one takes the other down for the time in For how long.</p>
+<p class="muted small">Auto uses whichever connection is up, preferring the one set first in the router. Picking one takes the other down for the time in How long changes last.</p>
+<h3>Switch automatically</h3>
+<p class="muted small">Each test moves between connections by itself. Devices see what a real switch does: a short gap, broken connections, a different speed. Ethernet is really switched off when the router has it.</p>
+<div class="qs" id="us-list" role="group" aria-label="Switching tests"></div>
+<p id="us-state" class="at-state" role="status" hidden></p>
+<div class="actions"><button class="btn ghost small" id="us-stop" hidden>Stop the test</button></div>
+<p id="us-err" class="err" role="alert"></p>
 <h3>Cut a connection</h3>
 <div class="actions wrap" id="up-cuts"></div>
 <p id="up-err" class="err" role="alert"></p>
@@ -339,8 +367,13 @@
 </div>
 </section>
 
-
 </div>
+<details class="card log-card" id="log-card">
+<summary><h2 id="h-log">Event log</h2> <span id="log-sum" class="muted small"></span></summary>
+<div class="log-tools"><input id="log-filter" type="search" placeholder="Filter" aria-label="Filter the log"><button class="btn ghost small" id="log-copy">Copy as JSON</button></div>
+<ol id="log" class="log"></ol>
+<p id="log-msg" class="muted small" role="status"></p>
+</details>
 </main>
 <footer class="foot muted small"><span id="ver"></span> <button class="linkish" id="pw-open">Change password</button> <button class="linkish" id="forget">Sign out</button>
 <form id="pw-form" class="pw-form" hidden>

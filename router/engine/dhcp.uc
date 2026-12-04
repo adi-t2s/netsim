@@ -51,9 +51,13 @@ function hup() {
 	sh('ubus -t 3 call service signal \'{"name":"dnsmasq","signal":1}\'');
 }
 
-// Start times (epoch s) of the running dnsmasq daemons (not the ujail wrappers).
+// Seconds since boot, 10 ms resolution: the clock /proc/<pid>/stat start times use.
+function uptime() {
+	return +(split(readfile('/proc/uptime') ?? '0', ' ')[0]);
+}
+
+// Start times (seconds since boot) of the running dnsmasq daemons (not the ujail wrappers).
 function dnsmasq_starts() {
-	let btime = +(match(readfile('/proc/stat') ?? '', /\nbtime (\d+)/)?.[1] ?? 0);
 	let out = [];
 	for (let pid in (lsdir('/proc') ?? [])) {
 		if (!match(pid, /^\d+$/)) continue;
@@ -61,20 +65,24 @@ function dnsmasq_starts() {
 		if (!match(argv[0] ?? '', /(^|\/)dnsmasq$/)) continue;
 		let st = readfile(`/proc/${pid}/stat`);
 		let rest = st ? split(substr(st, rindex(st, ')') + 2), ' ') : null;
-		if (rest && length(rest) > 19) push(out, btime + int(rest[19]) / 100.0);   // field 22: start, in USER_HZ (100)
+		if (rest && length(rest) > 19) push(out, int(rest[19]) / 100.0);   // field 22: start, in USER_HZ (100) since boot
 	}
 	return out;
 }
 
 // true when every running dnsmasq started after the snippets were written (so it has read them).
+// The snippet carries its write time on the boot clock ("# written <uptime>"), 10 ms resolution, compared
+// strictly. File mtimes are whole seconds, and other parts of netsim (lookups.uc) also restart dnsmasq:
+// a daemon started in the same second just before the snippet was written must not count as loaded
+// (seen on the rig: it then never got the hosts file, and SIGHUPs re-read nothing).
 function snippets_loaded(dirs) {
 	let newest = 0;
 	for (let d in dirs) {
-		let s = stat(d + '/' + SNIPPET);
-		if (!s) return false;
-		if (s.mtime > newest) newest = s.mtime;
+		let m = match(readfile(d + '/' + SNIPPET) ?? '', /# written ([0-9.]+)/);
+		if (!m) return false;           // missing, or written by an older netsim: rewrite and restart
+		if (+m[1] > newest) newest = +m[1];
 	}
-	for (let t in dnsmasq_starts()) if (t + 1 < newest) return false;   // 1 s: mtime is whole seconds
+	for (let t in dnsmasq_starts()) if (t <= newest) return false;
 	return true;
 }
 
@@ -115,8 +123,8 @@ export function apply(lines) {
 	if (!length(dirs)) return { ok: false, where: 'dnsmasq', error: 'no dnsmasq conf-dir found under /var/etc' };
 	write_hosts(dirs, content);
 	for (let d in dirs)
-		if (!stat(d + '/' + SNIPPET))
-			writefile(d + '/' + SNIPPET, sprintf('# netsim IP rotation (runtime only; an empty hosts file changes nothing)\ndhcp-hostsfile=%s/netsim/hosts\n', d));
+		if (!match(readfile(d + '/' + SNIPPET) ?? '', /# written [0-9.]+/))
+			writefile(d + '/' + SNIPPET, sprintf('# netsim IP rotation (runtime only; an empty hosts file changes nothing)\n# written %.2f\ndhcp-hostsfile=%s/netsim/hosts\n', uptime(), d));
 	if (snippets_loaded(dirs))
 		hup();
 	else

@@ -68,26 +68,41 @@ the router's JSON.
 
 | Tool | API | What it does |
 | --- | --- | --- |
+| `get_overview` | (none) | What netsim can do, the safety rules and worked examples (also sent as the server instructions) |
 | `get_status` | `GET /status` | Active rules, time left, kernel counters, warnings |
 | `list_devices` | `GET /devices` | Devices on the LAN, to find the one under test |
+| `name_device` / `forget_device_name` | `PUT` / `DELETE /devices/{mac}` | Give a device a readable name / remove it |
+| `recent_lookups` / `clear_lookups` | `GET` / `DELETE /lookups` | Host names each device looked up lately, to find a backend to block * |
 | `list_presets` | `GET /presets` | Preset names and values |
+| `save_preset` / `delete_preset` | `PUT` / `DELETE /presets/{name}` | Save or delete a custom preset |
 | `apply_preset` | `POST /conditions` | A preset (`poor_4g`, `3g`...), optional overrides |
 | `set_conditions` | `POST /conditions` | Custom bandwidth, latency, jitter, loss, corruption |
-| `start_outage` | `POST /outage` | Drop, flap, brownout or random outages |
-| `block_host` | `POST /block` | Blackhole, refuse, or cut open connections to a destination |
+| `start_outage` | `POST /outage` | Drop, flap, brownout, random outages, or large packets dropped (path-MTU black hole) |
+| `block_host` | `POST /block` | Blackhole, refuse (steadily or on and off), or cut open connections to a destination |
 | `break_dns` | `POST /dns` | DNS timeout, NXDOMAIN, SERVFAIL or slow answers * |
+| `get_dhcp` | `GET /dhcp` | DHCP pool, leases and reservations * |
+| `rotate_ips` | `POST /dhcp/rotate` | Give devices new IP addresses, once or repeatedly * |
+| `reserve_ip` / `remove_reservation` | `PUT` / `DELETE /dhcp/reservations/{mac}` | Pin a device to an IP * |
+| `get_uplink` | `GET /uplink` | Uplinks and modem state * (needs the real router) |
 | `switch_uplink` | `POST /uplink` | Select or kill an uplink * (needs the real router) |
-| `kick_wifi_client` | `POST /wifi/kick` | Disconnect a Wi-Fi client * (needs the real router) |
-| `list_scenarios` | `GET /scenarios` | Scenario names * |
-| `run_scenario` / `stop_scenario` | `POST /scenarios/{name}/run`, `POST /scenarios/stop` | Run or stop a scenario * |
+| `modem_action` | `POST /uplink` | Restart the modem, or force 4G/3G * (needs the real router) |
+| `restore_uplink` | `POST /uplink` | Undo uplink rules now * |
+| `get_wifi` | `GET /wifi` | Radios, Wi-Fi clients, bans * (needs the real router) |
+| `kick_wifi_client` | `POST /wifi/kick` | Disconnect a Wi-Fi client, or every one (`"all"`) * (needs the real router) |
+| `set_wifi_txpower` | `POST /wifi/txpower` | Weaker Wi-Fi signal for a while * (needs the real router) |
+| `restart_wifi` | `POST /wifi/restart` | Every Wi-Fi client drops and rejoins * (needs the real router) |
+| `turn_off_router` / `turn_on_router` | `POST /power` | The router acts as if it lost power, then boots; or back on at once |
+| `list_scenarios` / `get_scenario` | `GET /scenarios`, `GET /scenarios/{name}` | Scenario names; one scenario's steps * |
+| `save_scenario` / `delete_scenario` | `PUT` / `DELETE /scenarios/{name}` | Save or delete a custom scenario * |
+| `run_scenario` / `stop_scenario` | `POST /scenarios/{name}/run`, `POST /scenarios/stop` | Run (with params, devices, label) or stop a scenario * |
 | `remove_rule` | `DELETE /rules/{id}` | Remove one rule |
 | `extend_rule` | `PATCH /rules/{id}` | New deadline, or hold |
 | `reset_network` | `POST /reset` | Remove everything. Call it at the end of every test |
 | `get_event_log` | `GET /log` | Event log with UTC timestamps, to line up with app logs |
-| `name_device` | `PUT /devices/{mac}` | Give a device a readable name |
-| `get_dhcp` | `GET /dhcp` | DHCP pool, leases and reservations * |
-| `rotate_ips` | `POST /dhcp/rotate` | Give devices new IP addresses, once or repeatedly * |
-| `reserve_ip` / `remove_reservation` | `PUT` / `DELETE /dhcp/reservations/{mac}` | Pin a device to an IP * |
+
+Not a tool, on purpose: `GET /health`, `POST /login`, `POST /password`, `GET /rules` (same as `get_status`),
+`GET /presets/{name}` (`list_presets` has them all). `test/schema.test.mjs` checks that every other operation in
+`docs/openapi.yaml` has a tool.
 
 \* Arrives in a later netsim phase. Until the router has it, the tool answers "not available on this router yet".
 
