@@ -254,6 +254,8 @@ This box breaks networks on command. These rules are mandatory and each needs a 
 - S3 Every impairment has a deadline unless `hold` is sent explicitly. The controller removes it within 2 seconds of the deadline.
 - S4 If the controller process dies, procd restarts it and it starts from a clean network. A separate lightweight watchdog clears all `tc` and `nft` netsim state if the controller has been down for more than 10 seconds.
 - S5 Active state is never persisted. Reboot or power cycle gives a clean network.
+  Exception (4 Dec 2026): the modem's 4G/3G mode survives power cycles inside the modem, so netsim keeps an undo
+  record of the mode to restore (`/etc/netsim/modem-mode.restore`) until the original mode is back.
 - S6 `POST /reset` is idempotent, always succeeds, and finishes in under 2 seconds.
 - S7 Uninstalling the package leaves the router's network configuration exactly as it was before installation.
 

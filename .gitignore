@@ -8,3 +8,7 @@
 node_modules/
 .DS_Store
 *.textClipping
+
+# test rig
+/rig/.token
+__pycache__/

@@ -1,0 +1,37 @@
+#!/bin/sh
+# Uninstall netsim from an OpenWrt router (S7): stop it, clear every netsim network change, remove the
+# DHCP reservations netsim made (`config host` sections in /etc/config/dhcp tagged `option netsim '1'`,
+# and nothing else), then remove netsim's files.
+#
+#   netsim-uninstall            remove everything
+#   netsim-uninstall --keep-files   only stop netsim and undo its network and DHCP changes
+# Note: `uci commit` rewrites /etc/config/dhcp in uci's own layout, so comments in it are not kept.
+
+/etc/init.d/netsim stop >/dev/null 2>&1
+/etc/init.d/netsim disable >/dev/null 2>&1
+[ -x /usr/sbin/netsim-watchdog ] && /usr/sbin/netsim-watchdog clear
+# F33's runtime dnsmasq snippet (the watchdog emptied its hosts file, so dnsmasq already behaves as stock);
+# with it gone, dnsmasq's next start is exactly as before netsim.
+for f in /tmp/dnsmasq*.d/netsim.conf; do [ -e "$f" ] && rm -f "$f"; done
+
+# Reservations made by netsim. A private delta dir, so nobody else's uncommitted dhcp changes get committed.
+SAVE=/tmp/netsim-uninstall.uci
+rm -rf "$SAVE"; mkdir -p "$SAVE"
+changed=0
+# -X: real section names (cfg…), which stay valid while sections are deleted (@host[N] indices shift).
+for sid in $(uci -q -X show dhcp | sed -n "s/^dhcp\.\([^.=]*\)\.netsim='1'$/\1/p"); do
+	[ "$(uci -q get "dhcp.$sid")" = host ] || continue
+	uci -q -t "$SAVE" delete "dhcp.$sid" && changed=1
+done
+if [ "$changed" = 1 ]; then
+	uci -q -t "$SAVE" commit dhcp
+	/etc/init.d/dnsmasq reload >/dev/null 2>&1
+fi
+rm -rf "$SAVE" /tmp/netsim
+
+[ "$1" = --keep-files ] && exit 0
+rm -f /etc/init.d/netsim /etc/rc.d/*netsim /usr/sbin/netsimd /usr/sbin/netsim-watchdog /usr/sbin/netsim-passwd /usr/sbin/netsim-uplink \
+	/etc/uci-defaults/90-netsim /lib/upgrade/keep.d/netsim /etc/config/netsim
+rm -rf /usr/share/ucode/netsim /usr/share/netsim /etc/netsim
+rm -f /usr/sbin/netsim-uninstall
+echo "netsim removed"

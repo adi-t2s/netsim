@@ -1,0 +1,8 @@
+{
+	"_source": "NOT RECORDED. Written from hostapd src/ap/ubus.c hostapd_bss_get_clients() (openwrt main): freq, clients keyed by MAC with auth/assoc/authorized flags. MACs are documentation addresses (02:00:5e:...).",
+	"freq": 2412,
+	"clients": {
+		"02:00:5e:10:00:01": { "auth": true, "assoc": true, "authorized": true, "preauth": false, "wds": false, "wmm": true, "ht": true, "vht": false, "he": false, "wps": false, "mfp": false, "rrm": [ 0, 0, 0, 0, 0 ], "extended_capabilities": [], "aid": 1, "bytes": { "rx": 1000, "tx": 2000 }, "airtime": { "rx": 0, "tx": 0 }, "packets": { "rx": 10, "tx": 20 }, "rate": { "rx": 65000, "tx": 72200 }, "signal": -48 },
+		"02:00:5E:10:00:02": { "auth": true, "assoc": true, "authorized": true, "aid": 2, "signal": -71 }
+	}
+}

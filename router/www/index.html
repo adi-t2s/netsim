@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>netsim</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div id="token-screen" class="token-screen" hidden>
+<form id="token-form" class="token-card">
+<h1>netsim</h1>
+<p id="token-help">Enter the panel password for this router. This browser stays signed in.</p>
+<label for="token-input" id="token-label">Password</label>
+<input id="token-input" type="password" spellcheck="false" required autocomplete="current-password">
+<label for="token-input2" id="token-label2" hidden>Repeat the password</label>
+<input id="token-input2" type="password" spellcheck="false" autocomplete="new-password" hidden>
+<p id="token-msg" class="err" role="alert"></p>
+<button type="submit" class="btn primary" id="token-go">Sign in</button>
+<button type="button" class="linkish small" id="token-mode">Use the API token instead</button>
+</form>
+</div>
+
+<div id="app" hidden>
+<div class="sticky">
+<header class="topbar" id="topbar">
+<div class="brand">netsim</div>
+<div id="pill" class="pill" role="status"><span class="dot"></span><span id="pill-text">Connecting…</span></div>
+<button id="reset-btn" class="btn reset">Reset network</button>
+</header>
+<div id="reset-msg" class="flash" role="status" hidden></div>
+<div id="banner" class="banner" role="alert" hidden></div>
+</div>
+<ul id="warnings" class="warnings" hidden></ul>
+
+<main>
+<section class="active-band" aria-labelledby="h-active">
+<h2 id="h-active">Active now</h2>
+<ul id="rules" class="rules"></ul>
+<p id="rules-empty" class="empty">Nothing is running. Every device has a normal connection.</p>
+<p id="rules-err" class="err" role="alert"></p>
+</section>
+
+<section class="card quick" id="quick" aria-labelledby="h-qs">
+<div class="card-head"><h2 id="h-qs">Quick start</h2><button class="btn ghost small" id="qs-stop" hidden>Stop</button></div>
+<p class="muted small">One tap makes every device's internet worse. Pick another level to switch, or Stop to go back to normal.</p>
+<div class="qs" id="qs-levels" role="group" aria-label="Quick start levels"></div>
+<p id="qs-err" class="err" role="alert"></p>
+</section>
+
+<section class="card for-strip" aria-labelledby="h-for">
+<div class="for-row">
+<div>
+<h2 id="h-for">For how long</h2>
+<div class="seg" id="dur" role="radiogroup" aria-label="For how long" data-f="duration_s">
+<label><input type="radio" name="dur" value="60"><span>1 min</span></label>
+<label><input type="radio" name="dur" value="300" checked><span>5 min</span></label>
+<label><input type="radio" name="dur" value="900"><span>15 min</span></label>
+<label><input type="radio" name="dur" value="3600"><span>1 hour</span></label>
+<label><input type="radio" name="dur" value="hold"><span>Hold</span></label>
+</div>
+</div>
+<div class="label-field">
+<label for="label" class="h-label">Label <span class="muted">(optional)</span></label>
+<input id="label" type="text" maxlength="64" placeholder="e.g. checkout test" data-f="label">
+</div>
+</div>
+<p id="hold-warn" class="hold-warn" hidden>Hold never expires. The change stays until you remove it or press Reset network.</p>
+</section>
+
+<section class="card" aria-labelledby="h-dev">
+<div class="card-head"><h2 id="h-dev">Each device</h2><button class="btn ghost small" id="dev-refresh">Refresh</button></div>
+<div id="devices" class="devices"></div>
+<p id="dev-empty" class="empty" hidden>No devices seen yet. Connect one and press Refresh.</p>
+<p id="dev-err" class="err" role="alert"></p>
+</section>
+
+<div class="cols">
+<div class="col">
+<section class="card" aria-labelledby="h-q" id="quality">
+<h2 id="h-q">Network quality</h2>
+<fieldset class="who" id="who">
+<legend>Who</legend>
+<label class="radio"><input type="radio" name="who" value="all" checked> All devices</label>
+<label class="radio"><input type="radio" name="who" value="pick"> Pick devices</label>
+<div id="who-devs" class="who-devs" data-f="target.devices" hidden></div>
+<label class="radio"><input type="radio" name="who" value="dest"> A destination</label>
+<input id="who-dest" type="text" placeholder="IP, range like 10.0.0.0/8, or domain" data-f="target.dest" hidden spellcheck="false">
+</fieldset>
+<div class="presets" id="presets" role="group" aria-label="Presets"></div>
+<p id="preset-desc" class="muted small"></p>
+<div class="sliders">
+<div class="sl"><span class="lbl">Delay</span><div class="seg small-seg span23" role="radiogroup" aria-label="Delay shape">
+<label><input type="radio" name="dmode" value="const" checked><span>Constant</span></label>
+<label><input type="radio" name="dmode" value="uniform"><span>Uniform</span></label>
+<label><input type="radio" name="dmode" value="normal"><span>Normal</span></label>
+</div></div>
+<div id="delay" data-f="latency_ms">
+<div class="sl" id="d-const"><label for="s-lat">Round trip</label><input type="range" id="s-lat" min="0" max="3000" step="10" value="0"><span class="nu"><input type="number" id="n-lat" min="0" max="10000" aria-label="Added round-trip delay in ms"><span>ms</span></span></div>
+<div class="grid2" id="d-uni" hidden><label>Fastest, ms<input type="number" id="d-min" min="0" max="10000"></label><label>Slowest, ms<input type="number" id="d-max" min="0" max="10000"></label></div>
+<div class="grid2" id="d-norm" hidden><label>Average, ms<input type="number" id="d-avg" min="0" max="10000"></label><label>Swing ±, ms<input type="number" id="d-sd" min="0" max="7000"></label></div>
+</div>
+<p id="d-desc" class="muted small"></p>
+<div class="sl"><label for="s-loss">Loss</label><input type="range" id="s-loss" min="0" max="50" step="0.5" value="0"><span class="nu"><input type="number" id="n-loss" min="0" max="100" step="0.0001" data-f="loss_pct" aria-label="Round-trip loss in percent"><span>%</span></span></div>
+<div class="seg small-seg" role="radiogroup" aria-label="Loss pattern">
+<label><input type="radio" name="lmode" value="random" checked><span>Random loss</span></label>
+<label><input type="radio" name="lmode" value="burst"><span>Bursty loss</span></label>
+</div>
+<div class="sl"><label for="s-down">Download</label><input type="range" id="s-down" min="0" max="100" step="1" value="100"><span class="nu"><input type="number" id="n-down" min="0" step="any" placeholder="No cap" data-f="down_kbit" aria-label="Download cap"><select id="u-down" aria-label="Download cap unit"><option value="0.001">bit/s</option><option value="1">kbit/s</option><option value="1000" selected>Mbit/s</option></select></span></div>
+<div class="sl"><label for="s-up">Upload</label><input type="range" id="s-up" min="0" max="100" step="1" value="100"><span class="nu"><input type="number" id="n-up" min="0" step="any" placeholder="No cap" data-f="up_kbit" aria-label="Upload cap"><select id="u-up" aria-label="Upload cap unit"><option value="0.001">bit/s</option><option value="1">kbit/s</option><option value="1000" selected>Mbit/s</option></select></span></div>
+<p id="q-note" class="muted small"></p>
+</div>
+<details class="adv">
+<summary>Advanced</summary>
+<p class="muted small">Empty boxes use the sliders. Latency here is one way.</p>
+<div class="grid2" id="adv">
+<label>Download latency, ms<input type="number" min="0" max="5000" data-f="down_latency_ms"></label>
+<label>Upload latency, ms<input type="number" min="0" max="5000" data-f="up_latency_ms"></label>
+<label>Download jitter, ms<input type="number" min="0" max="5000" data-f="down_jitter_ms"></label>
+<label>Upload jitter, ms<input type="number" min="0" max="5000" data-f="up_jitter_ms"></label>
+<label>Download loss, %<input type="number" min="0" max="100" step="0.1" data-f="down_loss_pct"></label>
+<label>Upload loss, %<input type="number" min="0" max="100" step="0.1" data-f="up_loss_pct"></label>
+<label>Corruption, %<input type="number" min="0" max="100" step="0.1" data-f="corrupt_pct"></label>
+<label>Duplication, %<input type="number" min="0" max="100" step="0.1" data-f="duplicate_pct"></label>
+<label>Reordering, %<input type="number" min="0" max="100" step="0.1" data-f="reorder_pct"></label>
+<label>Long-tail delay<select data-f="delay_dist"><option value="">Off</option><option value="pareto">Pareto</option><option value="paretonormal">Pareto-normal</option></select></label>
+<label>Bit errors<select data-f="ber" id="ber"><option value="">Off</option></select></label>
+<p class="span2 muted small" id="adv-note"></p>
+</div>
+</details>
+<div class="actions">
+<button class="btn primary" id="q-apply">Apply</button>
+<button class="btn ghost" id="q-save-open">Save as preset</button>
+<button class="btn ghost danger" id="q-del" hidden>Delete preset</button>
+</div>
+<div class="save-row" id="save-row" hidden>
+<label for="q-name">Preset name</label>
+<input id="q-name" type="text" maxlength="32" placeholder="shop_wifi" data-f="name" spellcheck="false">
+<button class="btn primary" id="q-save">Save</button>
+<p class="muted small">Lower-case letters, digits, - and _.</p>
+</div>
+<p id="q-msg" class="ok" role="status"></p>
+<p id="q-err" class="err" role="alert"></p>
+</section>
+
+<section class="card" aria-labelledby="h-dns" id="dns">
+<h2 id="h-dns">DNS faults</h2>
+<p class="muted small">Name lookups fail or slow down; the connection stays up. <span class="who-note"></span></p>
+<div class="seg small-seg" role="radiogroup" aria-label="What lookups get" data-f="mode">
+<label><input type="radio" name="dnsm" value="timeout" checked><span>Time out</span></label>
+<label><input type="radio" name="dnsm" value="nxdomain"><span>No such domain</span></label>
+<label><input type="radio" name="dnsm" value="servfail"><span>Server error</span></label>
+<label><input type="radio" name="dnsm" value="slow"><span>Slow</span></label>
+</div>
+<p id="dns-desc" class="small"></p>
+<label class="inl" id="dns-delay-l" hidden>Lookup delay, ms <input id="dns-delay" type="number" min="1" max="30000" value="2000" data-f="delay_ms"></label>
+<fieldset class="who">
+<legend>Which names</legend>
+<label class="radio"><input type="radio" name="dnsn" value="all" checked> Every name</label>
+<label class="radio"><input type="radio" name="dnsn" value="list"> Only these domains (and subdomains)</label>
+<input id="dns-doms" type="text" placeholder="api.example.com, cdn.example.com" data-f="domains" hidden spellcheck="false" aria-label="Domains">
+</fieldset>
+<label class="chk"><input type="checkbox" id="dns-doh"> Also block encrypted DNS (DoH, DoT), so apps can't go around it</label>
+<div class="actions"><button class="btn primary" id="dns-go">Start DNS fault</button></div>
+<p id="dns-err" class="err" role="alert"></p>
+</section>
+</div>
+
+<div class="col">
+<section class="card" aria-labelledby="h-sched" id="sched">
+<h2 id="h-sched">Scheduled drops</h2>
+<div class="grid2">
+<label>Who<select id="sd-who" data-f="target.devices"><option value="">All devices</option></select></label>
+<div class="seg small-seg" role="radiogroup" aria-label="Pattern">
+<label><input type="radio" name="sdmode" value="flap" checked><span>Regular</span></label>
+<label><input type="radio" name="sdmode" value="random"><span>Random</span></label>
+</div>
+<label>Drop for, s<input id="sd-y" type="number" min="1" max="600" value="5" data-f="down_s"></label>
+<label>Every, s<input id="sd-x" type="number" min="2" max="3600" value="30" data-f="up_s"></label>
+</div>
+<p id="sd-desc" class="muted small"></p>
+<div class="timeline" id="sd-tl" aria-hidden="true"></div>
+<div class="tl-axis muted small" aria-hidden="true"><span>now</span><span>1 min</span><span>2 min</span></div>
+<div class="actions"><button class="btn primary" id="sd-start">Start drops</button></div>
+<p id="sd-err" class="err" role="alert"></p>
+</section>
+
+<section class="card" aria-labelledby="h-out" id="outages">
+<h2 id="h-out">Outages</h2>
+<p class="muted small">Uses the Who choice from Network quality. For your own timing, use Scheduled drops.</p>
+<div class="actions wrap">
+<button class="btn" id="o-drop">Drop everything</button>
+<button class="btn" id="o-flap">Flap: 5 s down, 5 s up</button>
+<button class="btn" id="o-rand">Random: 2–15 s, about every minute</button>
+<button class="btn" id="o-brown">Brownout</button>
+</div>
+<p id="o-err" class="err" role="alert"></p>
+
+<h3>Block</h3>
+<div class="grid2" id="block">
+<label class="span2">Destination<input id="b-dest" type="text" placeholder="IP, range or domain; 0.0.0.0/0 = all" data-f="dest" spellcheck="false"></label>
+<label>Port<input id="b-port" type="number" min="1" max="65535" placeholder="any" data-f="port"></label>
+<label>Protocol<select id="b-proto" data-f="proto"><option value="any">Any</option><option value="tcp">TCP</option><option value="udp">UDP</option></select></label>
+<label class="span2">What happens<select id="b-mode" data-f="mode"><option value="blackhole">Time out (packets vanish)</option><option value="refuse">Refuse (fail fast)</option><option value="kill_established">Cut open connections</option></select></label>
+</div>
+<p class="muted small who-note" id="b-note">Applies to the devices picked in Who, or all devices.</p>
+<div class="actions"><button class="btn primary" id="b-go">Block</button></div>
+<p id="b-err" class="err" role="alert"></p>
+</section>
+
+<section class="card" aria-labelledby="h-sc" id="scen">
+<div class="card-head"><h2 id="h-sc">Scenarios</h2><button class="btn ghost small" id="sc-new">New scenario</button></div>
+<p class="muted small">Scripted changes over time, for their own length. <span class="who-note"></span></p>
+<ul id="sc-list" class="sc-list"></ul>
+<p id="sc-err" class="err" role="alert"></p>
+<div id="sc-ed" class="sc-ed" hidden>
+<h3 id="sc-ed-h">New scenario</h3>
+<label>Name<input id="sc-name" type="text" maxlength="32" data-f="name" spellcheck="false"></label>
+<label>Description and steps, as JSON<textarea id="sc-json" rows="12" spellcheck="false" data-f="steps"></textarea></label>
+<p class="muted small">Step actions: conditions, outage, block, dns, dhcp_rotate (body = that request), wait, clear, remove, reset. See docs/API.md.</p>
+<div class="actions"><button class="btn primary" id="sc-save">Save scenario</button><button class="btn ghost" id="sc-cancel">Cancel</button><button class="btn ghost danger" id="sc-del" hidden>Delete scenario</button></div>
+<p id="sc-ed-err" class="err" role="alert"></p>
+</div>
+</section>
+</div>
+</div>
+
+<section class="card" aria-labelledby="h-dh" id="dhcp">
+<div class="card-head"><h2 id="h-dh">IP addresses</h2><button class="btn ghost small" id="dh-refresh">Refresh</button></div>
+<p id="dh-pool" class="muted small"></p>
+<div class="cols">
+<div>
+<h3 class="first">Change IPs</h3>
+<div class="seg small-seg" role="radiogroup" aria-label="How often">
+<label><input type="radio" name="dhm" value="once" checked><span>Once</span></label>
+<label><input type="radio" name="dhm" value="every"><span>Repeatedly</span></label>
+</div>
+<label class="inl" id="dh-every-l" hidden>Every <input id="dh-every" type="number" min="1" max="60" value="5" data-f="every_s"> minutes</label>
+<p class="note small">Devices get new addresses and their open connections break. A device moves at its next DHCP renewal (up to half its lease time) or when it reconnects; later changes land within a minute. The first change pauses DNS and DHCP for about 3 s.</p>
+<p class="muted small who-note"></p>
+<div class="actions"><button class="btn primary" id="dh-rot">Change IPs</button></div>
+<p id="dh-rot-err" class="err" role="alert"></p>
+</div>
+<div>
+<h3 class="first">Reserved IPs</h3>
+<ul id="dh-res" class="dh-list"></ul>
+<div class="grid2" id="dh-form">
+<label class="span2">Device<select id="dh-dev" data-f="mac"></select></label>
+<label class="span2" id="dh-mac-l" hidden>MAC address<input id="dh-mac" type="text" placeholder="aa:bb:cc:dd:ee:ff" data-f="mac"></label>
+<label>IP address<input id="dh-ip" type="text" inputmode="decimal" data-f="ip" spellcheck="false"></label>
+<label>DNS name<input id="dh-name" type="text" maxlength="32" data-f="name" spellcheck="false" placeholder="Optional"></label>
+<p class="span2 muted small" id="dh-hint"></p>
+</div>
+<div class="actions"><button class="btn primary" id="dh-save">Reserve IP</button><button class="btn ghost" id="dh-cancel" hidden>Cancel</button></div>
+<p id="dh-err" class="err" role="alert"></p>
+<h3>Devices with a lease</h3>
+<ul id="dh-leases" class="dh-list"></ul>
+</div>
+</div>
+</section>
+
+<details class="card log-card" id="log-card">
+<summary><h2 id="h-log">Event log</h2> <span id="log-sum" class="muted small"></span></summary>
+<div class="log-tools"><input id="log-filter" type="search" placeholder="Filter" aria-label="Filter the log"><button class="btn ghost small" id="log-copy">Copy as JSON</button></div>
+<ol id="log" class="log"></ol>
+<p id="log-msg" class="muted small" role="status"></p>
+</details>
+
+<div class="router-grid">
+<div class="stack">
+<section class="card" aria-labelledby="h-po" id="power">
+<h2 id="h-po">Turn off the router</h2>
+<p class="small">As if the router lost power: no internet, devices can't reach each other, Wi-Fi goes down and the router stops answering. The device you use now keeps this panel.</p>
+<div id="po-state" class="po-state" role="status" hidden></div>
+<div id="po-form">
+<p class="field-l">Off for</p>
+<div class="seg small-seg" role="radiogroup" aria-label="How long the router stays off" data-f="duration_s">
+<label><input type="radio" name="pooff" value="10"><span>10 s</span></label>
+<label><input type="radio" name="pooff" value="30" checked><span>30 s</span></label>
+<label><input type="radio" name="pooff" value="60"><span>1 min</span></label>
+<label><input type="radio" name="pooff" value="300"><span>5 min</span></label>
+<label><input type="radio" name="pooff" value="900"><span>15 min</span></label>
+<label><input type="radio" name="pooff" value="hold"><span>Until I turn it on</span></label>
+</div>
+<p class="field-l">Then it boots in</p>
+<div class="seg small-seg" role="radiogroup" aria-label="Boot time after the off time">
+<label><input type="radio" name="poboot" value="0"><span>Instant</span></label>
+<label><input type="radio" name="poboot" value="15"><span>15 s</span></label>
+<label><input type="radio" name="poboot" value="30" checked><span>30 s</span></label>
+<label><input type="radio" name="poboot" value="60"><span>1 min</span></label>
+<label><input type="radio" name="poboot" value="120"><span>2 min</span></label>
+</div>
+<p class="muted small">A real router takes 30 s to 2 min. The boot brings the LAN back first, then DHCP, DNS and Wi-Fi, then the internet.</p>
+</div>
+<div class="actions"><button class="btn danger" id="po-off">Turn off</button><button class="btn primary" id="po-on" hidden>Turn on now</button></div>
+<p id="po-err" class="err" role="alert"></p>
+</section>
+<section class="card" aria-labelledby="h-wf" id="wifi">
+<div class="card-head"><h2 id="h-wf">Wi-Fi</h2><button class="btn ghost small" id="wf-refresh">Refresh</button></div>
+<p id="wf-status" class="small"></p>
+<div id="wf-body">
+<h3>Kick a device off</h3>
+<div class="grid2">
+<label class="span2">Device<select id="wf-dev" data-f="mac"></select></label>
+<label>Kept off for, s<input id="wf-ban" type="number" min="0" max="60" value="0" data-f="ban_s"></label>
+<label>Repeat every, s<input id="wf-every" type="number" min="5" max="3600" placeholder="Once" data-f="repeat_every_s"></label>
+</div>
+<div class="actions"><button class="btn" id="wf-kick">Kick</button></div>
+<h3>Signal strength</h3>
+<label class="range-l">Transmit power <output id="wf-dbm-o" for="wf-dbm"></output><input id="wf-dbm" type="range" min="0" max="20" step="1" value="20" data-f="dbm"></label>
+<div class="actions"><button class="btn" id="wf-power">Set power</button><button class="btn ghost" id="wf-restart">Restart Wi-Fi</button></div>
+<p id="wf-note" class="muted small"></p>
+</div>
+<p id="wf-err" class="err" role="alert"></p>
+</section>
+</div>
+
+<section class="card" aria-labelledby="h-up" id="uplink">
+<div class="card-head"><h2 id="h-up">Internet connection</h2><button class="btn ghost small" id="up-refresh">Refresh</button></div>
+<ul id="up-list" class="up-list"></ul>
+<h3>Use</h3>
+<div class="seg small-seg" role="radiogroup" aria-label="Which connection to use" id="up-use" data-f="uplink"></div>
+<p class="muted small">Auto uses whichever connection is up, preferring the one set first in the router. Picking one takes the other down for the time in For how long.</p>
+<h3>Cut a connection</h3>
+<div class="actions wrap" id="up-cuts"></div>
+<p id="up-err" class="err" role="alert"></p>
+<div id="modem">
+<h3>Modem</h3>
+<p id="mo-status" class="small"></p>
+<div class="seg small-seg" role="radiogroup" aria-label="Modem network" id="mo-mode" data-f="mode">
+<label><input type="radio" name="momode" value="auto" checked><span>Auto</span></label>
+<label><input type="radio" name="momode" value="4g"><span>4G only</span></label>
+<label><input type="radio" name="momode" value="3g"><span>3G only</span></label>
+</div>
+<div class="actions wrap"><button class="btn" id="mo-radio">Radio off for 15 s</button><button class="btn" id="mo-reset">Reboot the modem</button></div>
+<p id="mo-err" class="err" role="alert"></p>
+</div>
+</section>
+
+
+</div>
+</main>
+<footer class="foot muted small"><span id="ver"></span> <button class="linkish" id="pw-open">Change password</button> <button class="linkish" id="forget">Sign out</button>
+<form id="pw-form" class="pw-form" hidden>
+<label>Current password <input id="pw-cur" type="password" autocomplete="current-password"></label>
+<label>New password <input id="pw-new" type="password" autocomplete="new-password" required minlength="8"></label>
+<label>Repeat it <input id="pw-new2" type="password" autocomplete="new-password" required></label>
+<button class="btn primary" type="submit">Save password</button> <button class="btn" type="button" id="pw-cancel">Cancel</button>
+<p id="pw-msg" class="small" role="status"></p>
+</form></footer>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

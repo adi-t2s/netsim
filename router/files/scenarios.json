@@ -1,0 +1,39 @@
+{
+	"degrade_recover": {
+		"description": "Gradual degrade then recover: good 4G, poor 4G, 3G, down to 2G EDGE, then back up to good 4G (6 min)",
+		"steps": [
+			{ "action": "conditions", "body": { "preset": "good_4g" }, "hold_s": 60, "note": "good 4G" },
+			{ "action": "conditions", "body": { "preset": "poor_4g" }, "hold_s": 60, "note": "weak 4G" },
+			{ "action": "conditions", "body": { "preset": "3g" }, "hold_s": 60, "note": "3G" },
+			{ "action": "conditions", "body": { "preset": "2g_edge" }, "hold_s": 60, "note": "2G EDGE, the worst point" },
+			{ "action": "conditions", "body": { "preset": "3g" }, "hold_s": 30, "note": "recovering: 3G" },
+			{ "action": "conditions", "body": { "preset": "poor_4g" }, "hold_s": 30, "note": "recovering: weak 4G" },
+			{ "action": "conditions", "body": { "preset": "good_4g" }, "hold_s": 60, "note": "recovered: good 4G" }
+		]
+	},
+	"drop_30s_mid_session": {
+		"description": "Drop for 30 s mid-session: 30 s of normal network, every packet dropped for 30 s, then 30 s of normal network (90 s)",
+		"steps": [
+			{ "action": "wait", "hold_s": 30, "note": "session running normally" },
+			{ "action": "outage", "body": { "mode": "drop" }, "hold_s": 30, "note": "connection lost" },
+			{ "action": "wait", "hold_s": 30, "note": "connection back" }
+		]
+	},
+	"flaky_evening": {
+		"description": "Flaky evening: random short outages (2-10 s, about one every 40 s) for 10 minutes",
+		"steps": [
+			{ "action": "outage", "body": { "mode": "random", "min_s": 2, "max_s": 10, "avg_interval_s": 40 }, "hold_s": 600, "note": "random short outages" }
+		]
+	},
+	"backend_down": {
+		"description": "One backend down for 60 s while everything else works: 15 s normal, dest blackholed for 60 s, 15 s normal (90 s). Run with params.dest",
+		"params": {
+			"dest": { "description": "the backend to take down: IPv4 address, CIDR or domain name", "example": "api.example.com" }
+		},
+		"steps": [
+			{ "action": "wait", "hold_s": 15, "note": "everything works" },
+			{ "action": "block", "body": { "dest": "${dest}", "mode": "blackhole" }, "hold_s": 60, "note": "${dest} is down (requests time out)" },
+			{ "action": "wait", "hold_s": 15, "note": "backend back" }
+		]
+	}
+}

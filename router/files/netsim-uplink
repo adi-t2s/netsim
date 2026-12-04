@@ -1,0 +1,71 @@
+#!/bin/sh
+# netsim uplink restore (S4, S5, S7). Called by netsim-watchdog when it clears netsim's state, so it also
+# runs on `netsim-watchdog clear` (service stop, netsim-uninstall).
+#
+#   netsim-uplink restore
+#
+# Undoes what the controller listed in /tmp/netsim/uplink.undo (interfaces netsim took down, a modem radio
+# left off), then restores the modem's radio mode from /etc/netsim/modem-mode.restore, which the controller
+# writes before it changes the mode (the modem keeps the mode across power cycles). The file is removed only
+# after uqmi succeeded. Only fixed commands run: lines that don't match the expected forms are ignored.
+
+UNDO=/tmp/netsim/uplink.undo
+MARKER=/etc/netsim/modem-mode.restore
+LOCK=/tmp/netsim/uplink.lock
+
+modem_dev() {
+	local d cell
+	d="$(uci -q get netsim.main.modem_device)"
+	if [ -z "$d" ]; then
+		cell="$(uci -q get netsim.main.cell_iface || echo wwan)"
+		d="$(uci -q get "network.$cell.device")"
+	fi
+	[ -z "$d" ] && for x in /dev/cdc-wdm*; do [ -c "$x" ] && { d="$x"; break; }; done
+	case "$d" in /dev/[A-Za-z0-9_.-]*) [ -c "$d" ] && echo "$d" ;; esac
+}
+
+restore() {
+	mkdir -p /tmp/netsim
+	mkdir "$LOCK" 2>/dev/null || return 0   # another restore is running
+	trap 'rmdir "$LOCK"' EXIT
+	local dev cell line modes
+	dev="$(modem_dev)"
+	cell="$(uci -q get netsim.main.cell_iface || echo wwan)"
+	if [ -f "$UNDO" ]; then
+		# Radio first, so the cellular interface comes up on a live modem.
+		if grep -qx online "$UNDO" && [ -n "$dev" ]; then
+			uqmi -s -d "$dev" -t 3000 --set-device-operating-mode online >/dev/null 2>&1
+		fi
+		while read -r line; do
+			case "$line" in
+				"up "*)
+					i="${line#up }"
+					case "$i" in *[!A-Za-z0-9_]*|"") continue ;; esac
+					ubus -t 5 call "network.interface.$i" up >/dev/null 2>&1
+					;;
+			esac
+		done < "$UNDO"
+		grep -qx online "$UNDO" && ubus -t 5 call "network.interface.$cell" up >/dev/null 2>&1
+		rm -f "$UNDO"
+	fi
+	if [ -f "$MARKER" ]; then
+		modes="$(head -n 1 "$MARKER")"
+		case "$modes" in
+			""|*[!a-z0-9,-]*) rm -f "$MARKER" ;;
+			*)
+				if [ -n "$dev" ] && uqmi -s -d "$dev" -t 3000 --set-network-modes "$modes" >/dev/null 2>&1; then
+					rm -f "$MARKER"
+					logger -t netsim "restored the modem's network modes to $modes"
+				else
+					logger -t netsim "could not restore the modem's network modes to $modes yet; will retry at the next start"
+				fi
+				;;
+		esac
+	fi
+	return 0
+}
+
+case "$1" in
+	restore) restore ;;
+	*) echo "usage: $0 restore" >&2; exit 2 ;;
+esac

@@ -1,0 +1,1 @@
+{"max_tx_channel_rate":50000000,"max_rx_channel_rate":100000000,"data_service":"non_simultaneous_cs_ps","sim":"supported","networks":["umts","lte"]}

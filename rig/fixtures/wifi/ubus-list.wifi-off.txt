@@ -1,0 +1,5 @@
+# recorded 2026-12-04 on the TL-MR6400 v7 (r38717): `ubus list`, Wi-Fi related objects only. The wifi-iface is disabled, so no hostapd.<ifname> object.
+hostapd
+hostapd-auth
+network.wireless
+wpa_supplicant

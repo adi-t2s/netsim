@@ -1,0 +1,102 @@
+#!/bin/sh
+# netsim watchdog (S4).
+# If the controller has not answered on ubus for more than 10 seconds, remove every
+# netsim tc and nft object so the network is clean, then kill the controller: a hung controller
+# still holds rules the kernel no longer has. procd restarts it, and it starts from a clean network.
+#
+#   netsim-watchdog         run the watchdog loop
+#   netsim-watchdog clear   remove all netsim kernel state now and exit
+
+LAN_DEV="$(uci -q get netsim.main.lan_dev || echo br-lan)"
+IFB_DEV="$(uci -q get netsim.main.ifb_dev || echo ifb-netsim)"
+
+# Wi-Fi (F18, F19, F31; router/controller/wifi.uc writes the markers): lift client bans, restore transmit power
+# to the radio's own setting, bring up radios netsim took down. Each line is checked before use (S10).
+clear_wifi() {
+	W=/tmp/netsim/wifi
+	[ -d "$W" ] || return 0
+	[ -f "$W/bans" ] && while read -r obj mac; do
+		case "$obj" in hostapd.*[!A-Za-z0-9_.-]*|hostapd.) continue ;; hostapd.*) ;; *) continue ;; esac
+		echo "$mac" | grep -qE '^[0-9a-f]{2}(:[0-9a-f]{2}){5}$' || continue
+		ubus -t 3 call "$obj" del_client "{\"addr\":\"$mac\",\"ban_time\":0,\"ban_only\":true}" >/dev/null 2>&1
+	done < "$W/bans"
+	[ -f "$W/txpower" ] && while read -r phy spec mbm; do
+		case "$phy" in ''|*[!A-Za-z0-9_.-]*) continue ;; esac
+		case "$spec" in
+			auto) iw phy "$phy" set txpower auto >/dev/null 2>&1 ;;
+			fixed) case "$mbm" in ''|*[!0-9]*) ;; *) iw phy "$phy" set txpower fixed "$mbm" >/dev/null 2>&1 ;; esac ;;
+		esac
+	done < "$W/txpower"
+	[ -f "$W/down" ] && while read -r radio; do
+		case "$radio" in ''|*[!A-Za-z0-9_.-]*) continue ;; esac
+		ubus -t 5 call network.wireless up "{\"device\":\"$radio\"}" >/dev/null 2>&1
+	done < "$W/down"
+	rm -rf "$W"
+}
+
+# Turn off (F35; router/engine/power.uc writes /tmp/netsim/power.state before it changes anything):
+# switch ports back on, radios up, then the bridge table goes. Each line is checked before use (S10).
+clear_power() {
+	S=/tmp/netsim/power.state
+	if [ -f "$S" ]; then
+		sw=; ports=
+		while read -r kind val; do
+			case "$kind" in
+				switch) case "$val" in ''|*[!A-Za-z0-9_.-]*) ;; *) sw="$val" ;; esac ;;
+				port) case "$val" in ''|*[!0-9]*) ;; *) ports="$ports $val" ;; esac ;;
+				wifi) ubus -t 5 call network.wireless up >/dev/null 2>&1 ;;
+			esac
+		done < "$S"
+		if [ -n "$sw" ] && [ -n "$ports" ]; then
+			for p in $ports; do swconfig dev "$sw" port "$p" set disable 0 >/dev/null 2>&1; done
+			swconfig dev "$sw" set apply >/dev/null 2>&1
+		fi
+		rm -f "$S"
+	fi
+	nft delete table bridge netsim 2>/dev/null
+}
+
+clear_state() {
+	clear_power
+	tc qdisc del dev "$LAN_DEV" root 2>/dev/null
+	tc qdisc del dev "$LAN_DEV" ingress 2>/dev/null
+	ip link del "$IFB_DEV" 2>/dev/null
+	nft delete table inet netsim 2>/dev/null
+	# DNS flows redirected to the (dead) fault responder keep their NAT mapping; forget them.
+	conntrack -D -f ipv4 -p udp --dport 53 >/dev/null 2>&1
+	# F33 IP rotation: runtime dnsmasq host entries under its /tmp conf-dir. Empty them and SIGHUP
+	# (dnsmasq re-reads the hosts file). The netsim.conf snippet stays: it only points at this file,
+	# so an empty file is stock behaviour (router/engine/dhcp.uc).
+	hup=0
+	for f in /tmp/dnsmasq*.d/netsim/hosts; do
+		[ -s "$f" ] && { : > "$f"; hup=1; }
+	done
+	# Through procd only: `killall -HUP dnsmasq` would also hit a running /etc/init.d/dnsmasq (same name).
+	[ "$hup" = 1 ] && ubus -t 3 call service signal '{"name":"dnsmasq","signal":1}' >/dev/null 2>&1
+	clear_wifi
+	# Uplinks netsim took down, modem radio and radio mode (F15-F17, F31, F32; router/files/netsim-uplink).
+	[ -x /usr/sbin/netsim-uplink ] && /usr/sbin/netsim-uplink restore
+	return 0
+}
+
+if [ "$1" = clear ]; then
+	clear_state
+	exit 0
+fi
+
+last_ok="$(date +%s)"
+cleared=0
+while sleep 2; do
+	if ubus -t 2 call netsim health >/dev/null 2>&1; then
+		last_ok="$(date +%s)"
+		cleared=0
+		continue
+	fi
+	now="$(date +%s)"
+	if [ "$cleared" = 0 ] && [ $((now - last_ok)) -gt 10 ]; then
+		clear_state
+		cleared=1
+		for pid in $(pgrep -f /usr/sbin/netsimd); do kill -9 "$pid" 2>/dev/null; done
+		logger -t netsim "controller unreachable for more than 10 s: cleared all netsim network state, restarting it"
+	fi
+done

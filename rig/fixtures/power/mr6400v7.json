@@ -1,0 +1,53 @@
+{
+ "recorded": "2026-12-04, TP-Link TL-MR6400 v7, OpenWrt SNAPSHOT r38717-22c74e201c, read-only commands; contains no MAC addresses",
+ "commands": {
+  "swconfig list": {
+   "code": 0,
+   "out": "Found: switch0 - rt305x"
+  },
+  "swconfig dev switch0 help": {
+   "code": 0,
+   "out": "switch0: rt305x(rt305x-esw), ports: 7 (cpu @ 6), vlans: 4096\n     --switch\n\tAttribute 1 (int): enable_vlan (VLAN mode (1:enabled))\n\tAttribute 2 (int): alternate_vlan_disable (Use en_vlan instead of doubletag to disable VLAN mode)\n\tAttribute 3 (int): bc_storm_protect (Global broadcast storm protection (0:Disable, 1:64 blocks, 2:96 blocks, 3:128 blocks))\n\tAttribute 4 (int): led_frequency (LED Flash frequency (0:30mS, 1:60mS, 2:240mS, 3:480mS))\n\tAttribute 5 (none): apply (Activate changes in the hardware)\n\tAttribute 6 (none): reset (Reset the switch)\n     --vlan\n\tAttribute 1 (ports): ports (VLAN port mapping)\n     --port\n\tAttribute 1 (int): disable (Port state (1:disabled))\n\tAttribute 2 (int): doubletag (Double tagging for incoming vlan packets (1:enabled))\n\tAttribute 3 (int): untag (Untag (1:strip outgoing vlan tag))\n\tAttribute 4 (int): led (LED mode (0:link, 1:100m, 2:duplex, 3:activity, 4:collision, 5:linkact, 6:duplcoll, 7:10mact, 8:100mact, 10:blink, 11:off, 12:on))\n\tAttribute 5 (int): lan (HW port group (0:wan, 1:lan))\n\tAttribute 6 (int): recv_bad (Receive bad packet counter)\n\tAttribute 7 (int): recv_good (Receive good packet counter)\n\tAttribute 8 (int): tr_bad (Transmit bad packet counter. rt5350 only)\n\tAttribute 9 (int): tr_good (Transmit good packet counter. rt5350 only)\n\tAttribute 10 (int): pvid (Primary VLAN ID)\n\tAttribute 11 (unknown): link (Get port link information)"
+  },
+  "ls /sys/class/net/br-lan/brif": {
+   "code": 0,
+   "out": "eth0.1"
+  },
+  "swconfig dev switch0 vlan 1 get ports": {
+   "code": 0,
+   "out": "0 1 2 6t"
+  },
+  "swconfig dev switch0 vlan 2 get ports": {
+   "code": 0,
+   "out": "3 6t"
+  },
+  "swconfig dev switch0 port 0 get link": {
+   "code": 0,
+   "out": "port:0 link:up speed:100baseT full-duplex"
+  },
+  "swconfig dev switch0 port 1 get link": {
+   "code": 0,
+   "out": "port:1 link:down"
+  },
+  "swconfig dev switch0 port 2 get link": {
+   "code": 0,
+   "out": "port:2 link:down"
+  },
+  "swconfig dev switch0 port 0 get disable": {
+   "code": 0,
+   "out": "0"
+  },
+  "swconfig dev switch0 port 1 get disable": {
+   "code": 0,
+   "out": "0"
+  },
+  "swconfig dev switch0 port 2 get disable": {
+   "code": 0,
+   "out": "0"
+  },
+  "swconfig dev switch0 show": {
+   "code": 0,
+   "out": "Global attributes:\n\tenable_vlan: 1\n\talternate_vlan_disable: 0\n\tbc_storm_protect: 0\n\tled_frequency: 0\nPort 0:\n\tdisable: 0\n\tdoubletag: 0\n\tuntag: 1\n\tled: 5\n\tlan: 1\n\trecv_bad: 0\n\trecv_good: 767\n\ttr_bad: 0\n\ttr_good: 566\n\tpvid: 1\n\tlink: port:0 link:up speed:100baseT full-duplex \nPort 1:\n\tdisable: 0\n\tdoubletag: 0\n\tuntag: 1\n\tled: 5\n\tlan: 1\n\trecv_bad: 0\n\trecv_good: 0\n\ttr_bad: 0\n\ttr_good: 0\n\tpvid: 1\n\tlink: port:1 link:down\nPort 2:\n\tdisable: 0\n\tdoubletag: 0\n\tuntag: 1\n\tled: 5\n\tlan: 1\n\trecv_bad: 0\n\trecv_good: 0\n\ttr_bad: 0\n\ttr_good: 0\n\tpvid: 1\n\tlink: port:2 link:down\nPort 3:\n\tdisable: 0\n\tdoubletag: 0\n\tuntag: 1\n\tled: 5\n\tlan: 0\n\trecv_bad: 0\n\trecv_good: 0\n\ttr_bad: 0\n\ttr_good: 0\n\tpvid: 2\n\tlink: port:3 link:down\nPort 4:\n\tdisable: 1\n\tdoubletag: 0\n\tuntag: 0\n\tled: 5\n\tlan: 1\n\trecv_bad: 0\n\trecv_good: 0\n\ttr_bad: 0\n\ttr_good: 0\n\tpvid: 0\n\tlink: port:4 link:down\nPort 5:\n\tdisable: 1\n\tdoubletag: 0\n\tuntag: 0\n\tled: ???\n\tlan: 1\n\trecv_bad: 0\n\trecv_good: 0\n\ttr_bad: 0\n\ttr_good: 0\n\tpvid: 0\n\tlink: port:5 link:down\nPort 6:\n\tdisable: 0\n\tdoubletag: 0\n\tuntag: 0\n\tled: ???\n\tlan: ???\n\trecv_bad: ???\n\trecv_good: ???\n\ttr_bad: ???\n\ttr_good: ???\n\tpvid: 0\n\tlink: port:6 link:up speed:1000baseT full-duplex txflow rxflow \nVLAN 1:\n\tports: 0 1 2 6t \nVLAN 2:\n\tports: 3 6t"
+  }
+ }
+}

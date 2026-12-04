@@ -1,0 +1,1 @@
+{"type":"wcdma","rssi":-79,"ecio":-9}

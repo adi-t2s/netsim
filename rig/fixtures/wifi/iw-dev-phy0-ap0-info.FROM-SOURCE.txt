@@ -1,0 +1,13 @@
+# NOT RECORDED: the layout iw 6.x prints for `iw dev <if> info` (iw interface.c print_iface_handler); MAC scrubbed.
+Interface phy0-ap0
+	ifindex 9
+	wdev 0x2
+	addr 02:00:5e:00:00:aa
+	ssid netsim-test
+	type AP
+	wiphy 0
+	channel 1 (2412 MHz), width: 20 MHz, center1: 2412 MHz
+	txpower 17.00 dBm
+	multicast TXQ:
+		qsz-byt	qsz-pkt	flows	drops	marks	overlmt	hashcol	tx-bytes	tx-packets
+		0	0	0	0	0	0	0	0	0

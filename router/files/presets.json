@@ -1,0 +1,34 @@
+{
+	"good_4g": {
+		"description": "Healthy 4G: fast but with mobile latency",
+		"down_kbit": 20000, "up_kbit": 8000, "latency_ms": 60, "jitter_ms": 15, "loss_pct": 0
+	},
+	"poor_4g": {
+		"description": "Weak 4G signal",
+		"down_kbit": 4000, "up_kbit": 1000, "latency_ms": 150, "jitter_ms": 60, "loss_pct": 2
+	},
+	"3g": {
+		"description": "3G / HSPA",
+		"down_kbit": 1500, "up_kbit": 750, "latency_ms": 300, "jitter_ms": 50, "loss_pct": 0.5
+	},
+	"2g_edge": {
+		"description": "2G EDGE",
+		"down_kbit": 240, "up_kbit": 200, "latency_ms": 800, "jitter_ms": 100, "loss_pct": 1
+	},
+	"congested_wifi": {
+		"description": "Busy Wi-Fi: bursty loss and high jitter",
+		"down_kbit": 3000, "up_kbit": 1000, "latency_ms": 80, "jitter_ms": 120, "loss_pct": 5, "loss_mode": "burst"
+	},
+	"satellite": {
+		"description": "Geostationary satellite",
+		"down_kbit": 10000, "up_kbit": 2000, "latency_ms": 650, "jitter_ms": 30, "loss_pct": 1
+	},
+	"lossy": {
+		"description": "No speed cap, 10% loss",
+		"down_kbit": 0, "up_kbit": 0, "latency_ms": 20, "jitter_ms": 5, "loss_pct": 10
+	},
+	"brownout": {
+		"description": "Link up but barely usable",
+		"down_kbit": 50, "up_kbit": 50, "latency_ms": 1500, "jitter_ms": 500, "loss_pct": 10
+	}
+}

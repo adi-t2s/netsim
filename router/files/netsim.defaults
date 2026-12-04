@@ -1,0 +1,12 @@
+#!/bin/sh
+# First-boot / first-install defaults for netsim: generate the API token (S9) and enable the service.
+
+token="$(uci -q get netsim.main.token)"
+if [ -z "$token" ]; then
+	token="$(hexdump -n 16 -e '16/1 "%02x"' /dev/urandom)"
+	uci -q set netsim.main.token="$token"
+	uci -q commit netsim
+fi
+# Start at boot. Needed when netsim is built into the firmware (files are not enabled by a package).
+/etc/init.d/netsim enable 2>/dev/null
+exit 0

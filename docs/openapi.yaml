@@ -1,0 +1,2989 @@
+# netsim HTTP API, OpenAPI 3.0.
+#
+# Hand-written. Human reference: docs/API.md. Source of truth for behaviour: router/controller/netsimd.uc,
+# router/controller/validate.uc and router/api/api.uc.
+#
+# Conventions this file keeps so the tests (rig/test_openapi.py, rig/test_panel.py) can use it mechanically:
+# - every operation has an operationId; every request body has one `example`; every path parameter has an `example`
+# - every response is a $ref to components/responses or has a schema that is a $ref with a `required` list
+# - status-code keys and timestamps are quoted
+# Phase 3's netsim-mcp tool schemas are generated from or checked against this file.
+
+openapi: 3.0.3
+info:
+  title: netsim API
+  version: 0.1.0
+  description: >
+    Control API of netsim, a bad-internet simulator on an OpenWrt router. JSON in and out.
+    Every endpoint except GET /health needs `Authorization: Bearer <token>`
+    (the token is in `uci get netsim.main.token` on the router).
+    Units are named in the field: _ms milliseconds, _kbit kilobits per second, _pct percent, _s seconds.
+    Every impairment expires after duration_s (default 300, at most 3600) unless "hold": true is sent.
+    Numbers outside their range are clamped and the clamped fields are listed in `clamped`;
+    unknown fields, wrong types and malformed values are rejected with a 4xx and change nothing.
+servers:
+  - url: 'http://192.168.1.1:8080/api/v1'
+    description: Router LAN address (the rig uses http://192.168.8.1:8080/api/v1)
+security:
+  - bearerAuth: []
+tags:
+  - name: state
+  - name: impairments
+  - name: rules
+  - name: presets
+  - name: devices
+  - name: scenarios
+  - name: dhcp
+  - name: uplink
+    description: Internet uplinks and the modem (F15-F17, F31, F32). Hardware-pending; the rig has an Ethernet WAN and no modem.
+  - name: wifi
+    description: Wi-Fi actions (F18, F19, F31). Hardware-pending; they answer 409 wifi_unavailable without an access point.
+  - name: later
+    description: Planned endpoints; they answer 501 until their phase.
+
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      tags: [state]
+      summary: Liveness check. No token needed.
+      security: []
+      responses:
+        '200':
+          description: Controller is running.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+        '503':
+          description: The API is up but the controller is not.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+
+  /login:
+    post:
+      operationId: login
+      tags: [state]
+      summary: Exchange the panel password for the API token. No token needed.
+      description: >-
+        The password is set on the router with netsim-passwd (only a salted hash is stored). After 5 wrong
+        passwords in a row, logins are refused for 60 s.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              additionalProperties: false
+              properties:
+                password:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+            example: {"password": "panel-password"}
+      responses:
+        '200':
+          description: Right password; the API token.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token]
+                properties:
+                  token:
+                    type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: Wrong password (error.code wrong_password).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: No panel password is set (error.code password_not_set).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: Too many wrong passwords; try again later (error.code too_many_attempts).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /password:
+    post:
+      operationId: setPassword
+      tags: [state]
+      summary: Create or change the panel password.
+      description: >-
+        While no password is set, no token is needed (first-time setup from the panel). Once set, changing it
+        needs the API token and current_password.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              additionalProperties: false
+              properties:
+                password:
+                  type: string
+                  minLength: 8
+                  maxLength: 256
+                current_password:
+                  type: string
+            example: {"current_password": "old-password", "password": "new-password"}
+      responses:
+        '200':
+          description: Saved; the API token.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, token]
+                properties:
+                  ok:
+                    type: boolean
+                  token:
+                    type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: A password is set and the token or current_password is missing or wrong.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: Too many wrong passwords; try again later.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /status:
+    get:
+      operationId: getStatus
+      tags: [state]
+      summary: Full active state, time left on every timer, kernel counters.
+      responses:
+        '200':
+          description: Current state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /devices:
+    get:
+      operationId: listDevices
+      tags: [devices]
+      summary: Devices on the LAN (ARP table plus DHCP leases).
+      responses:
+        '200':
+          description: Device list.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /devices/{mac}:
+    parameters:
+      - name: mac
+        in: path
+        required: true
+        description: MAC address, lower or upper case (colons may be URL-encoded as %3A); normalised to lower case.
+        schema:
+          type: string
+          pattern: '^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$'
+        example: '02:42:c0:a8:08:0a'
+    put:
+      operationId: setDeviceName
+      tags: [devices]
+      summary: Give a device a name. Stored in /etc/config/netsim (configuration, survives reboots).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeviceNameRequest'
+            example: {"name": "Till 2"}
+      responses:
+        '200':
+          description: Name saved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceName'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    delete:
+      operationId: deleteDeviceName
+      tags: [devices]
+      summary: Remove a device's name.
+      responses:
+        '200':
+          description: Name removed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceNameRemoved'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /presets:
+    get:
+      operationId: listPresets
+      tags: [presets]
+      summary: Built-in and custom presets, keyed by name.
+      responses:
+        '200':
+          description: All presets.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PresetList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /presets/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        description: 1-32 characters, a-z 0-9 _ and -, starting with a letter or digit.
+        schema:
+          type: string
+          pattern: '^[a-z0-9][a-z0-9_-]{0,31}$'
+        example: office_wifi
+    put:
+      operationId: putPreset
+      tags: [presets]
+      summary: Create or replace a custom preset. Custom presets survive reboots; built-in ones cannot be changed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PresetInput'
+            example: {"description": "Office Wi-Fi at lunch", "down_kbit": 5000, "up_kbit": 1000, "latency_ms": 60, "jitter_ms": 30, "loss_pct": 1}
+      responses:
+        '200':
+          description: Preset saved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PresetSaved'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    get:
+      operationId: getPreset
+      tags: [presets]
+      summary: One preset.
+      responses:
+        '200':
+          description: The preset.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PresetOne'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    delete:
+      operationId: deletePreset
+      tags: [presets]
+      summary: Delete a custom preset.
+      responses:
+        '200':
+          description: Deleted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PresetDeleted'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /conditions:
+    post:
+      operationId: postConditions
+      tags: [impairments]
+      summary: Apply a preset and/or custom link-quality values (latency, jitter, loss, bandwidth, corruption...).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConditionsRequest'
+            example: {"preset": "poor_4g", "overrides": {"loss_pct": 5}, "target": {"devices": ["192.168.8.10"]}, "duration_s": 120, "label": "checkout test"}
+      responses:
+        '200':
+          $ref: '#/components/responses/RuleCreated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /outage:
+    post:
+      operationId: postOutage
+      tags: [impairments]
+      summary: Start a full drop, flapping, a brownout or random outages.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OutageRequest'
+            example: {"mode": "flap", "up_s": 5, "down_s": 5, "duration_s": 60, "label": "flaky link"}
+      responses:
+        '200':
+          $ref: '#/components/responses/RuleCreated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /block:
+    post:
+      operationId: postBlock
+      tags: [impairments]
+      summary: Block a destination (blackhole or refuse), or cut its open connections (kill_established).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BlockRequest'
+            example: {"dest": "10.0.0.10", "port": 443, "proto": "tcp", "mode": "kill_established", "repeat_every_s": 30, "duration_s": 60, "label": "request dies mid-flight"}
+      responses:
+        '200':
+          $ref: '#/components/responses/RuleCreated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /rules:
+    get:
+      operationId: listRules
+      tags: [rules]
+      summary: Active rules (same views as in /status).
+      responses:
+        '200':
+          description: Active rules, oldest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuleList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /rules/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Rule id as returned when it was created.
+        schema:
+          type: string
+          pattern: '^r-[0-9]+$'
+        example: r-7
+    patch:
+      operationId: extendRule
+      tags: [rules]
+      summary: Change a running rule's deadline to now + duration_s, or hold it until reset.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RulePatch'
+            example: {"duration_s": 600}
+      responses:
+        '200':
+          description: New deadline.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuleExtended'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    delete:
+      operationId: removeRule
+      tags: [rules]
+      summary: Remove one rule now.
+      responses:
+        '200':
+          description: Removed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuleRemoved'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /reset:
+    post:
+      operationId: reset
+      tags: [rules]
+      summary: Remove every rule and all netsim kernel state. Idempotent, under 2 s.
+      responses:
+        '200':
+          description: Network is clean.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResetResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /log:
+    get:
+      operationId: getLog
+      tags: [state]
+      summary: Event log (last 1,000 events, RAM only).
+      parameters:
+        - name: since
+          in: query
+          required: false
+          description: Only events with ts after this time. ISO 8601 UTC, milliseconds optional.
+          schema:
+            type: string
+            pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,3})?Z$'
+          example: '2026-12-04T14:00:00.000Z'
+      responses:
+        '200':
+          description: Events, oldest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /dns:
+    post:
+      operationId: postDns
+      tags: [impairments]
+      summary: >
+        DNS fault (F12): timeout, nxdomain, servfail or slow, for every name or a list of domains, optionally
+        with DoH/DoT blocked (F14). Target devices' plain DNS to any resolver is redirected to the router.
+        Flaky rather than broken DNS: fail_pct gives the fault to that share of matching lookups only, e.g.
+        {"mode": "servfail", "fail_pct": 30, "duration_s": 300}; with "sticky": true the choice is made per
+        name, e.g. {"mode": "nxdomain", "fail_pct": 50, "sticky": true, "duration_s": 300}.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DnsRequest'
+            example: {"mode": "nxdomain", "domains": ["x.netsim.lab"], "block_doh": true, "duration_s": 60, "label": "backend DNS gone"}
+      responses:
+        '200':
+          $ref: '#/components/responses/RuleCreated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /dhcp:
+    get:
+      operationId: getDhcp
+      tags: [dhcp]
+      summary: The LAN DHCP pool, current leases, netsim's reservations (F34) and active IP rotations (F33).
+      responses:
+        '200':
+          description: DHCP state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DhcpState'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /dhcp/reservations/{mac}:
+    parameters:
+      - name: mac
+        in: path
+        required: true
+        description: MAC address, lower or upper case (colons may be URL-encoded as %3A); normalised to lower case.
+        schema:
+          type: string
+          pattern: '^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$'
+        example: '02:42:c0:a8:08:0a'
+    put:
+      operationId: putDhcpReservation
+      tags: [dhcp]
+      summary: >
+        Reserve a fixed IP for a device (F34). Stored in /etc/config/dhcp as a `config host` section tagged
+        `option netsim '1'` (configuration, survives reboots; removed by netsim-uninstall). Applies at the
+        device's next DHCP renewal.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DhcpReservationRequest'
+            example: {"ip": "192.168.8.60", "name": "till-2"}
+      responses:
+        '200':
+          description: Reservation saved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DhcpReservation'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    delete:
+      operationId: deleteDhcpReservation
+      tags: [dhcp]
+      summary: Remove netsim's reservation for a device. 409 if the device's reservation was not made by netsim.
+      responses:
+        '200':
+          description: Reservation removed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DhcpReservationRemoved'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /dhcp/rotate:
+    post:
+      operationId: postDhcpRotate
+      tags: [dhcp, impairments]
+      summary: >
+        IP rotation (F33): give devices new addresses from the DHCP pool, once or every every_s seconds. Runtime
+        only; a rule with a deadline. A device moves at its next DHCP renewal or reconnect, later moves within
+        about 60 s of each step (2-minute leases).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DhcpRotateRequest'
+            example: {"every_s": 300, "duration_s": 60, "label": "IP churn"}
+      responses:
+        '200':
+          $ref: '#/components/responses/RuleCreated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /scenarios:
+    get:
+      operationId: listScenarios
+      tags: [scenarios]
+      summary: Built-in and custom scenarios (F24-F26), keyed by name, with their total duration, and the running one.
+      responses:
+        '200':
+          description: All scenarios.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScenarioList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /scenarios/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        description: 1-32 characters, a-z 0-9 _ and -, starting with a letter or digit ("stop" is reserved).
+        schema:
+          type: string
+          pattern: '^[a-z0-9][a-z0-9_-]{0,31}$'
+        example: checkout_drop
+    put:
+      operationId: putScenario
+      tags: [scenarios]
+      summary: >
+        Create or replace a custom scenario. Every step's body is checked with the validator of its endpoint
+        (with each param's example substituted); a bad step is rejected with its field, e.g. steps[1].body.mode.
+        Custom scenarios survive reboots; built-in ones cannot be changed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ScenarioInput'
+            example: {"description": "Checkout on a weak signal, then a 20 s drop", "steps": [{"action": "conditions", "body": {"preset": "poor_4g"}, "hold_s": 60, "note": "weak signal"}, {"action": "outage", "body": {"mode": "drop"}, "hold_s": 20, "note": "connection lost"}, {"action": "wait", "hold_s": 30, "note": "back to normal"}]}
+      responses:
+        '200':
+          description: Scenario saved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScenarioSaved'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    get:
+      operationId: getScenario
+      tags: [scenarios]
+      summary: One scenario.
+      responses:
+        '200':
+          description: The scenario.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScenarioOne'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    delete:
+      operationId: deleteScenario
+      tags: [scenarios]
+      summary: Delete a custom scenario. A run of it that is in progress carries on.
+      responses:
+        '200':
+          description: Deleted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScenarioDeleted'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /scenarios/{name}/run:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: '^[a-z0-9][a-z0-9_-]{0,31}$'
+        example: degrade_recover
+    post:
+      operationId: runScenario
+      tags: [scenarios]
+      summary: >
+        Start a scenario: step 1 is applied now, each next step when the previous one's hold_s is over. Every step is
+        validated again (after params are substituted) before anything is applied. One scenario at a time: 409
+        scenario_running while one runs. A step that fails while running stops the scenario and resets the network.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ScenarioRunRequest'
+            example: {"target": {"devices": ["192.168.8.10"]}, "label": "checkout test"}
+      responses:
+        '200':
+          description: Started. Contains the running scenario (as in GET /status) and the full state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScenarioStarted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /scenarios/stop:
+    post:
+      operationId: stopScenario
+      tags: [scenarios]
+      summary: >
+        Stop the running scenario and reset the network (every rule is removed, as POST /reset). With no scenario
+        running it changes nothing and answers 200 with stopped null.
+      responses:
+        '200':
+          description: Stopped (or nothing was running).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScenarioStopped'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /uplink:
+    get:
+      operationId: getUplink
+      tags: [uplink]
+      summary: >
+        Internet uplinks (F17): which one is selected and which one carries the default route, each uplink's
+        interface state, IPv4 address and gateway, and for cellular the modem's registration, operator, radio
+        technology and signal (RSRP, RSRQ, SINR, RSSI). Modem values come from a background probe, refreshed at
+        most every 15 s while someone reads this. Hardware-pending.
+      responses:
+        '200':
+          description: Uplink state (the same object as GET /status `uplink`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UplinkStatus'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    post:
+      operationId: postUplink
+      tags: [uplink, impairments]
+      x-hardware: true
+      summary: >
+        Select, kill or restore an uplink (F15, F16), restart the modem (F31) or force its radio mode (F32).
+        Every change is a rule with duration_s (or hold) and is undone at its deadline, by DELETE /rules/{id},
+        POST /reset, the watchdog and a reboot. `select auto`, `modem_mode auto` and `restore` remove rules
+        instead and answer with `removed`. Hardware-pending; 409 uplink_unavailable says what is missing
+        (interface not set up, not connected, no modem). The rig has an Ethernet WAN only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UplinkRequest'
+            example: {"action": "select", "uplink": "auto"}
+      responses:
+        '200':
+          description: >
+            A rule was created (id, expires_at, hold, params as for other rules; `replaced` lists the rules of the
+            same kind it replaced), or rules were removed (`removed`). Both include the resulting state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UplinkResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/UplinkUnavailable'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /wifi:
+    get:
+      operationId: getWifi
+      tags: [wifi]
+      summary: >
+        Wi-Fi radios, their access point interfaces, transmit power, connected clients and active netsim overrides.
+        Hardware-pending (F18, F19). Read-only.
+      responses:
+        '200':
+          description: Wi-Fi state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WifiDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /wifi/kick:
+    post:
+      operationId: wifiKick
+      tags: [wifi, impairments]
+      x-hardware: true
+      summary: >
+        Disconnect a Wi-Fi client (F18): hostapd disassociates and deauthenticates it; it reconnects by itself
+        after a few seconds. Without repeat_every_s: one kick now, no rule (id null). With repeat_every_s: a rule
+        that kicks it again every N seconds until duration_s ends. ban_s refuses its reconnection for that long.
+        Hardware-pending. 409 wifi_unavailable when no access point is up (the rig has no Wi-Fi).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WifiKickRequest'
+            example: {"mac": "02:00:5e:10:00:01", "repeat_every_s": 30, "duration_s": 120, "label": "flaky Wi-Fi"}
+      responses:
+        '200':
+          description: Kicked once (id null), or a repeated-kick rule created (as for other rules).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WifiKickResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: Kick once only - the MAC is not connected to this router's Wi-Fi (code not_associated).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          $ref: '#/components/responses/WifiUnavailable'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /wifi/txpower:
+    post:
+      operationId: wifiTxpower
+      tags: [wifi, impairments]
+      x-hardware: true
+      summary: >
+        Set a radio's transmit power (F19) with `iw phy <phy> set txpower fixed`, for duration_s (or hold). When
+        the rule ends, on reset, or if the controller dies, the radio gets back its own setting (its txpower
+        option, else auto). dbm is clamped to 0 .. the regulatory maximum (20 dBm on the TL-MR6400).
+        Hardware-pending. 409 wifi_unavailable when no access point is up.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WifiTxpowerRequest'
+            example: {"dbm": 3, "duration_s": 120, "label": "far from the router"}
+      responses:
+        '200':
+          $ref: '#/components/responses/RuleCreated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/WifiUnavailable'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /wifi/restart:
+    post:
+      operationId: wifiRestart
+      tags: [wifi]
+      x-hardware: true
+      summary: >
+        Restart Wi-Fi (F31): the radio goes down (every client disassociates) and comes back 2 s later; clients
+        reconnect by themselves. Runtime only (ubus network.wireless down/up); the wireless config is not touched.
+        A one-shot action, logged as wifi.restart; no rule. Hardware-pending. 409 wifi_unavailable when no access
+        point is up or netsim has Wi-Fi switched off.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WifiRestartRequest'
+            example: {}
+      responses:
+        '200':
+          description: The radios are going down and come back up in back_in_s.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WifiRestartResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/WifiUnavailable'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /power:
+    post:
+      operationId: postPower
+      tags: [impairments]
+      x-hardware: true
+      summary: >
+        Turn off (F35): the router acts as if it lost power - no internet, LAN devices can't reach each other (switch
+        ports disabled, Wi-Fi down, the LAN bridge filtered), the router answers nothing (no DHCP, DNS, ping, ARP) -
+        then boots back (boot_s). The device that sent the request keeps the API, panel and SSH (S1) and nothing else;
+        its switch port is never disabled. state "on" turns it back on at once. One power rule at a time.
+        Switch and Wi-Fi parts are hardware-pending; the bridge part is verified on the rig.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PowerRequest'
+            example: {"state": "off", "duration_s": 5, "boot_s": 0, "label": "power cut"}
+      responses:
+        '200':
+          description: >
+            state off - the power rule (RuleCreated; applied holds the requester, kept_port, cut_ports, wifi,
+            off_s, boot_s). state on - {removed, state}; removed is null if it was not off.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PowerResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/PowerConflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '503':
+          description: >
+            not_supported - the kernel has no nft bridge support (package kmod-nft-bridge, in the netsim firmware);
+            or controller_unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: The token from `uci get netsim.main.token` on the router.
+
+  responses:
+    RuleCreated:
+      description: >
+        Rule created. Contains the rule id, the values actually applied after clamping, the deadline and the full
+        resulting state, so no second request is needed.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/RuleCreated'
+    BadRequest:
+      description: >
+        Invalid input (codes invalid_json, invalid_type, invalid_value, unknown_field, missing_field,
+        unknown_preset). Nothing was changed.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: Missing or wrong bearer token (code unauthorized).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: No such rule, preset, device name or endpoint (code not_found).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: >
+        Built-in preset or scenario cannot be changed (conflict), 64 rules are already active (too_many_rules), 256
+        devices are already named (too_many_names), a scenario is already running (scenario_running), or 64 custom
+        scenarios exist (too_many_scenarios).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    UplinkUnavailable:
+      description: >
+        uplink_unavailable - the uplink is not set up in /etc/config/network, not connected (for select), or there is
+        no modem control device; the message says which. unsupported_mode - the modem doesn't support that radio mode.
+        conflict - a modem restart is already running. too_many_rules - 64 rules are active. Nothing was changed.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    WifiUnavailable:
+      description: >
+        No Wi-Fi access point is up (Wi-Fi disabled in /etc/config/wireless, no radio, or switched off by netsim),
+        code wifi_unavailable; the request would cut the requester's own connection (would_cut_requester, S1:
+        kicking its own MAC, or a restart or transmit power of 5 dBm or less asked over Wi-Fi; send it by cable);
+        a restart is already running (busy); or 64 rules are active (too_many_rules). Nothing was changed.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    PowerConflict:
+      description: >
+        already_off - a power rule is active. requester_unknown - the request did not come from a LAN device in the
+        ARP table (e.g. from the router itself). admin_port_unknown / admin_port_mismatch / bad_config /
+        switch_unknown - netsim can't tell which switch port the requester is on; set netsim.main.admin_port.
+        too_many_rules. Nothing was changed.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    TooLarge:
+      description: Request body over 64 KB (code too_large).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ServerError:
+      description: The kernel rejected the configuration (engine_error) or the controller failed (internal_error). Nothing was changed.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotImplemented:
+      description: Endpoint arrives in a later phase (code not_implemented).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unavailable:
+      description: The netsim controller is not running (code controller_unavailable).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: >
+                Machine-readable code: unauthorized, invalid_json, too_large, invalid_type, invalid_value,
+                unknown_field, missing_field, unknown_preset, not_found, conflict, too_many_rules, too_many_names,
+                method_not_allowed, engine_error, internal_error, not_implemented, controller_unavailable,
+                scenario_running, too_many_scenarios, step_failed, uplink_unavailable, unsupported_mode.
+              example: invalid_value
+            message:
+              type: string
+              example: 'mode must be one of: drop, flap, brownout, random'
+            field:
+              type: string
+              nullable: true
+              description: The request field at fault, as a path (e.g. "overrides.loss_pct", "target.devices[0]"), when there is one.
+              example: mode
+
+    Health:
+      type: object
+      required: [status, version]
+      properties:
+        status:
+          type: string
+          enum: [ok, controller_down]
+        version:
+          type: string
+          nullable: true
+          example: 0.1.0
+
+    Label:
+      type: string
+      minLength: 1
+      maxLength: 64
+      description: Free text, 1-64 printable characters (UTF-8 allowed, not only spaces), shown in the rule view and the event log.
+      example: checkout test
+
+    Target:
+      type: object
+      additionalProperties: false
+      description: Who the rule applies to. Omitted or null fields mean all devices / every destination.
+      properties:
+        devices:
+          type: array
+          nullable: true
+          minItems: 1
+          maxItems: 32
+          description: IPv4 or MAC addresses of LAN devices. MACs are resolved through ARP and DHCP leases.
+          items:
+            type: string
+          example: ['192.168.8.10', '02:42:c0:a8:08:0b']
+        dest:
+          type: string
+          nullable: true
+          description: Destination IPv4 address, CIDR or domain name. Domains are re-resolved every 60 s.
+          example: api.example.com
+
+    BlockTarget:
+      type: object
+      additionalProperties: false
+      description: Which devices a block applies to. The destination goes in `dest`, not here.
+      properties:
+        devices:
+          type: array
+          nullable: true
+          minItems: 1
+          maxItems: 32
+          items:
+            type: string
+
+    TargetView:
+      type: object
+      required: [devices]
+      properties:
+        devices:
+          description: '"all", or the list of IPv4/MAC addresses given.'
+          oneOf:
+            - type: string
+              enum: [all]
+            - type: array
+              items:
+                type: string
+        dest:
+          type: string
+          description: Present only when the rule has a destination.
+
+    ConditionValues:
+      type: object
+      description: >
+        Link-quality values. All optional; the API rejects fields it does not know (400 unknown_field). latency_ms is added round-trip time, split evenly between
+        download and upload. loss_pct is round-trip loss: each direction drops 1 - sqrt(1 - loss).
+        The per-direction fields override the split. Caps count layer-2 bytes; 0 means no cap; caps
+        from 1 to 7 are raised to 8. Loss is applied before the cap.
+      properties:
+        down_kbit:
+          type: number
+          minimum: 0
+          maximum: 1000000
+          description: Download cap in kbit/s (0 = no cap).
+        up_kbit:
+          type: number
+          minimum: 0
+          maximum: 1000000
+          description: Upload cap in kbit/s (0 = no cap).
+        latency_ms:
+          type: number
+          minimum: 0
+          maximum: 10000
+          description: Added round-trip latency in ms, half per direction.
+        down_latency_ms:
+          type: number
+          minimum: 0
+          maximum: 5000
+          description: Added download (router to device) delay in ms.
+        up_latency_ms:
+          type: number
+          minimum: 0
+          maximum: 5000
+          description: Added upload (device to router) delay in ms.
+        jitter_ms:
+          type: number
+          minimum: 0
+          maximum: 5000
+          description: Delay variation in ms, applied in each direction.
+        down_jitter_ms:
+          type: number
+          minimum: 0
+          maximum: 5000
+        up_jitter_ms:
+          type: number
+          minimum: 0
+          maximum: 5000
+        jitter_corr_pct:
+          type: number
+          minimum: 0
+          maximum: 100
+          description: Correlation between successive delays, percent.
+        loss_pct:
+          type: number
+          minimum: 0
+          maximum: 100
+          description: Round-trip packet loss, percent.
+        down_loss_pct:
+          type: number
+          minimum: 0
+          maximum: 100
+          description: Download loss, percent (overrides the split of loss_pct).
+        up_loss_pct:
+          type: number
+          minimum: 0
+          maximum: 100
+          description: Upload loss, percent (overrides the split of loss_pct).
+        loss_mode:
+          type: string
+          enum: [random, burst]
+          description: random, or burst (Gilbert-Elliott, bursts of about burst_len packets).
+        burst_len:
+          type: number
+          minimum: 1
+          maximum: 100
+          description: Mean burst length in packets for loss_mode burst (default 3).
+        corrupt_pct:
+          type: number
+          minimum: 0
+          maximum: 100
+        duplicate_pct:
+          type: number
+          minimum: 0
+          maximum: 100
+        reorder_pct:
+          type: number
+          minimum: 0
+          maximum: 100
+        delay_dist:
+          type: string
+          enum: [uniform, normal, pareto, paretonormal]
+          description: Shape of the jitter around the delay (default uniform). Constant delay = jitter 0.
+        ber:
+          type: number
+          minimum: 0
+          maximum: 0.001
+          description: Bit error rate (e.g. 0.000001). Applied as corrupted 1500-byte packets, 1 - (1 - ber)^12000.
+
+    Duration:
+      type: object
+      properties:
+        duration_s:
+          type: number
+          minimum: 1
+          maximum: 3600
+          default: 300
+          description: Seconds until the rule is removed. Ignored when hold is true.
+        hold:
+          type: boolean
+          default: false
+          description: Keep the rule until it is removed or reset. Must be sent explicitly.
+
+    ConditionsRequest:
+      description: A preset, overrides on top of it, and/or condition values given directly at top level.
+      allOf:
+        - $ref: '#/components/schemas/ConditionValues'
+        - $ref: '#/components/schemas/Duration'
+        - type: object
+          properties:
+            preset:
+              type: string
+              description: Preset name (see GET /presets).
+              example: poor_4g
+            overrides:
+              $ref: '#/components/schemas/ConditionValues'
+            target:
+              $ref: '#/components/schemas/Target'
+            label:
+              $ref: '#/components/schemas/Label'
+
+    OutageRequest:
+      description: >
+        drop - all matching traffic is dropped. flap - down for down_s, up for up_s, repeating (starts down).
+        random - drops of min_s..max_s seconds at an average gap of avg_interval_s. brownout - the
+        "brownout" preset (or `preset`) plus `overrides`, as a shaped rule. no_internet - "connected, no
+        internet" (F13): nothing is forwarded, the LAN side keeps working (see `variant`); only target.devices.
+      allOf:
+        - $ref: '#/components/schemas/Duration'
+        - type: object
+          required: [mode]
+          properties:
+            mode:
+              type: string
+              enum: [drop, flap, brownout, random, no_internet]
+            target:
+              $ref: '#/components/schemas/Target'
+            variant:
+              type: string
+              enum: [default, no_dns, no_dhcp]
+              default: default
+              description: >
+                no_internet only (F13). default - devices keep link, ARP, DHCP and the router's DNS, nothing is
+                forwarded. no_dns - DNS queries are dropped too. no_dhcp - the router ignores the targets' DHCP
+                requests (a deliberate exception to S2).
+            up_s:
+              type: integer
+              minimum: 1
+              maximum: 3600
+              description: flap only, required. Seconds up per cycle.
+            down_s:
+              type: integer
+              minimum: 1
+              maximum: 3600
+              description: flap only, required. Seconds down per cycle.
+            min_s:
+              type: integer
+              minimum: 1
+              maximum: 600
+              default: 2
+              description: random only. Shortest drop in seconds; not larger than max_s.
+            max_s:
+              type: integer
+              minimum: 1
+              maximum: 600
+              default: 15
+              description: random only. Longest drop in seconds.
+            avg_interval_s:
+              type: integer
+              minimum: 2
+              maximum: 3600
+              default: 60
+              description: random only. Average seconds between drops (gaps uniform in 0.2x to 1.8x).
+            preset:
+              type: string
+              default: brownout
+              description: brownout only. Base preset.
+            overrides:
+              $ref: '#/components/schemas/ConditionValues'
+            label:
+              $ref: '#/components/schemas/Label'
+
+    BlockRequest:
+      allOf:
+        - $ref: '#/components/schemas/Duration'
+        - type: object
+          required: [dest]
+          properties:
+            dest:
+              type: string
+              description: IPv4 address, CIDR or domain name. "0.0.0.0/0" means every destination.
+              example: api.example.com
+            port:
+              type: integer
+              minimum: 1
+              maximum: 65535
+              description: Destination port; omit for all ports. Out of range is rejected, not clamped.
+            proto:
+              type: string
+              enum: [tcp, udp, any]
+              default: any
+            mode:
+              type: string
+              enum: [blackhole, refuse, kill_established]
+              default: blackhole
+              description: >
+                blackhole - silent drop, the client hangs until it times out. refuse - TCP reset or ICMP
+                unreachable, the client fails at once. kill_established - open connections to dest are cut
+                (new ones work).
+            repeat_every_s:
+              type: integer
+              minimum: 5
+              maximum: 3600
+              description: >
+                kill_established only (400 with another mode). Cut the target's open connections to dest again
+                every N seconds until the rule expires. Clamped into range.
+            target:
+              $ref: '#/components/schemas/BlockTarget'
+            label:
+              $ref: '#/components/schemas/Label'
+
+    RulePatch:
+      type: object
+      additionalProperties: false
+      description: Exactly one of duration_s or hold (both together is a 400). duration_s outside 1-3600 is clamped.
+      properties:
+        duration_s:
+          type: number
+          minimum: 1
+          maximum: 3600
+          description: New deadline is now + duration_s. The panel's "+5 min" sends remaining_s + 300, capped at 3600.
+        hold:
+          type: boolean
+          enum: [true]
+          description: Remove the deadline; the rule stays until removed or reset.
+
+    Applied:
+      type: object
+      description: >
+        Condition values after clamping and after splitting latency and loss per direction. Every field is
+        present. For outages other than brownout and for blocks, `applied` holds the rule's params instead.
+      properties:
+        down_kbit:
+          type: number
+        up_kbit:
+          type: number
+        latency_ms:
+          type: number
+        down_latency_ms:
+          type: number
+        up_latency_ms:
+          type: number
+        jitter_ms:
+          type: number
+        down_jitter_ms:
+          type: number
+        up_jitter_ms:
+          type: number
+        jitter_corr_pct:
+          type: number
+        loss_pct:
+          type: number
+        down_loss_pct:
+          type: number
+        up_loss_pct:
+          type: number
+        loss_mode:
+          type: string
+          enum: [random, burst]
+        burst_len:
+          type: number
+        corrupt_pct:
+          type: number
+        duplicate_pct:
+          type: number
+        reorder_pct:
+          type: number
+        delay_dist:
+          type: string
+          enum: [uniform, normal, pareto, paretonormal]
+        ber:
+          type: number
+
+    PowerRequest:
+      allOf:
+        - $ref: '#/components/schemas/Duration'
+        - type: object
+          required: [state]
+          properties:
+            state:
+              type: string
+              enum: ['off', 'on']
+              description: off - turn off for duration_s (or hold), then boot. on - turn back on now (only state allowed).
+            boot_s:
+              type: number
+              minimum: 0
+              maximum: 120
+              default: 30
+              description: >
+                Boot after the off time. First half (phase boot_lan) - switch ports and the LAN back, router silent.
+                Second half (boot_services) - the router answers and Wi-Fi is back, still no internet. Then the rule
+                expires. 0 - everything back at once.
+            label:
+              $ref: '#/components/schemas/Label'
+
+    PowerResult:
+      type: object
+      required: [state]
+      properties:
+        id:
+          type: string
+        applied:
+          type: object
+          description: The power rule's params (state off).
+          properties:
+            state:
+              type: string
+            off_s:
+              type: number
+              nullable: true
+            boot_s:
+              type: integer
+            requester:
+              type: object
+              properties:
+                ip:
+                  type: string
+                mac:
+                  type: string
+                connection:
+                  type: string
+                  enum: [wired, wireless]
+            switch:
+              type: string
+              nullable: true
+              description: null without a switch chip (the rig).
+            kept_port:
+              type: integer
+              nullable: true
+            cut_ports:
+              type: array
+              items:
+                type: integer
+            wifi:
+              type: string
+              enum: [down, kept_up, none]
+        target:
+          $ref: '#/components/schemas/TargetView'
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: End of the boot; null when held.
+        hold:
+          type: boolean
+        warning:
+          type: string
+        removed:
+          type: string
+          nullable: true
+          description: state on - the id of the power rule removed, or null.
+        state:
+          $ref: '#/components/schemas/Status'
+
+    RuleCreated:
+      type: object
+      required: [id, applied, target, expires_at, hold, state]
+      properties:
+        id:
+          type: string
+          example: r-7
+        applied:
+          $ref: '#/components/schemas/Applied'
+        target:
+          $ref: '#/components/schemas/TargetView'
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: null when hold is true.
+          example: '2026-12-04T14:32:10.000Z'
+        hold:
+          type: boolean
+        label:
+          type: string
+          nullable: true
+        device_names:
+          type: object
+          nullable: true
+          additionalProperties:
+            type: string
+          description: Names of the target devices that have one, keyed by the IP or MAC given in the target; null if none.
+        clamped:
+          type: array
+          items:
+            type: string
+          description: Fields whose values were clamped into range. Absent when nothing was clamped.
+          example: [duration_s, overrides.loss_pct]
+        dest:
+          $ref: '#/components/schemas/BlockDest'
+        resolved:
+          type: array
+          items:
+            type: string
+          description: Addresses a domain destination resolved to.
+        flows_marked:
+          type: integer
+          description: kill_established only. Number of open connections cut.
+        warning:
+          type: string
+          description: E.g. a device is not on the network, or a domain did not resolve.
+        state:
+          $ref: '#/components/schemas/Status'
+
+    BlockDest:
+      type: object
+      properties:
+        dest:
+          type: string
+        port:
+          type: integer
+          nullable: true
+        proto:
+          type: string
+          enum: [tcp, udp, any]
+
+    RuleView:
+      type: object
+      required: [id, kind, source, created_at, expires_at, remaining_s, hold, target]
+      properties:
+        id:
+          type: string
+          example: r-7
+        kind:
+          type: string
+          enum: [conditions, outage, block, dns, dhcp, wifi, uplink, power]
+        mode:
+          type: string
+          nullable: true
+          enum: [drop, flap, brownout, random, no_internet, blackhole, refuse, kill_established, timeout, nxdomain, servfail, slow, rotate, kick, txpower, select, kill, modem_restart, modem_mode, 'off', null]
+          description: null for conditions. dns rules use timeout, nxdomain, servfail or slow; dhcp rules use rotate; the F13 no-internet outage uses no_internet; wifi rules kick or txpower; uplink rules select, kill, modem_restart or modem_mode; power rules off.
+        source:
+          type: string
+          enum: [api, panel, mcp]
+        label:
+          type: string
+          nullable: true
+        preset:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+        remaining_s:
+          type: number
+          nullable: true
+          description: Seconds until removal, null when held.
+        hold:
+          type: boolean
+        target:
+          $ref: '#/components/schemas/TargetView'
+        applied:
+          $ref: '#/components/schemas/Applied'
+        params:
+          type: object
+          description: >
+            Outage and block parameters: flap {up_s, down_s}; random {min_s, max_s, avg_interval_s};
+            block {mode, dest, port, proto, repeat_every_s}.
+        phase:
+          type: string
+          nullable: true
+          enum: [up, down, 'off', boot_lan, boot_services, null]
+          description: flap and random outages (up, down); power (off, boot_lan, boot_services).
+        phase_remaining_s:
+          type: number
+          nullable: true
+        dest:
+          $ref: '#/components/schemas/BlockDest'
+        resolved:
+          type: array
+          nullable: true
+          items:
+            type: string
+        unresolved_devices:
+          type: array
+          nullable: true
+          items:
+            type: string
+          description: Target MACs not currently on the network.
+        counters:
+          type: object
+          description: Kernel counters for the rule's classes and nft rules (packets sent, dropped, delayed).
+        device_names:
+          type: object
+          nullable: true
+          additionalProperties:
+            type: string
+          description: Names of the target devices that have one, keyed by the IP or MAC given in the target; null if none.
+
+    RuleList:
+      type: object
+      required: [rules]
+      properties:
+        rules:
+          type: array
+          items:
+            $ref: '#/components/schemas/RuleView'
+
+    RuleExtended:
+      type: object
+      required: [id, expires_at, hold, state]
+      properties:
+        id:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+        hold:
+          type: boolean
+        clamped:
+          type: array
+          items:
+            type: string
+          description: Present when duration_s was clamped.
+        state:
+          $ref: '#/components/schemas/Status'
+
+    RuleRemoved:
+      type: object
+      required: [removed, state]
+      properties:
+        removed:
+          type: string
+          example: r-7
+        state:
+          $ref: '#/components/schemas/Status'
+
+    ResetResult:
+      type: object
+      required: [reset, state]
+      properties:
+        reset:
+          type: boolean
+          enum: [true]
+        state:
+          $ref: '#/components/schemas/Status'
+
+    UplinkRequest:
+      type: object
+      required: [action]
+      additionalProperties: false
+      description: >
+        select: wan or cellular is used alone (the other uplink's interfaces are taken down), auto removes the
+        selection (both up, the kernel's route metrics decide). kill: take wan or cellular down (with both set up,
+        traffic fails over to the other). restore: remove the rules that hold wan, cellular or all uplinks down.
+        modem_restart: cellular interface down and modem radio off (mode radio) or modem rebooted (mode reset) for
+        duration_s (default 15), then radio on and the interface up again; it re-registers (about 20-60 s).
+        modem_mode: 4g (LTE only) or 3g (UMTS only) for duration_s; auto removes it. The modem's original mode is
+        restored at the end. restore takes no duration, hold or label.
+      properties:
+        action:
+          type: string
+          enum: [select, kill, restore, modem_restart, modem_mode]
+        uplink:
+          type: string
+          enum: [wan, cellular, auto, all]
+          description: 'select: wan, cellular, auto. kill: wan, cellular. restore: wan, cellular, all.'
+        mode:
+          type: string
+          enum: [radio, reset, auto, 4g, 3g]
+          description: 'modem_restart: radio (default) or reset. modem_mode: auto, 4g or 3g.'
+        duration_s:
+          type: number
+          minimum: 1
+          maximum: 3600
+          description: Default 300; 15 for modem_restart (the time the modem stays off).
+        hold:
+          type: boolean
+        label:
+          type: string
+          maxLength: 64
+    UplinkResult:
+      type: object
+      required: [state]
+      properties:
+        id:
+          type: string
+          example: r-12
+        applied:
+          type: object
+          description: The rule's params (uplink, mode, ...).
+        target:
+          type: object
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+        hold:
+          type: boolean
+        label:
+          type: string
+          nullable: true
+        replaced:
+          type: array
+          items:
+            type: string
+        removed:
+          type: array
+          description: Rules removed by select auto, modem_mode auto or restore.
+          items:
+            type: string
+        selected:
+          type: string
+        restored:
+          type: string
+        radio_mode:
+          type: string
+        warning:
+          type: string
+        state:
+          $ref: '#/components/schemas/Status'
+    UplinkStatus:
+      type: object
+      required: [status, selected, active, uplinks]
+      description: Uplink part of GET /status, and GET /uplink. status stays hardware-pending until tested on the router.
+      properties:
+        status:
+          type: string
+          example: hardware-pending
+        note:
+          type: string
+        selected:
+          type: string
+          enum: [auto, wan, cellular]
+        active:
+          type: string
+          nullable: true
+          enum: [wan, cellular, null]
+          description: The uplink whose default route has the lowest metric, null if none.
+        active_route:
+          type: object
+          nullable: true
+          properties:
+            uplink:
+              type: string
+            dev:
+              type: string
+            via:
+              type: string
+              nullable: true
+            metric:
+              type: integer
+        failover:
+          type: string
+        uplinks:
+          type: object
+          required: [wan, cellular]
+          properties:
+            wan:
+              $ref: '#/components/schemas/UplinkState'
+            cellular:
+              allOf:
+                - $ref: '#/components/schemas/UplinkState'
+                - type: object
+                  properties:
+                    modem:
+                      $ref: '#/components/schemas/ModemState'
+    UplinkState:
+      type: object
+      required: [iface, configured, up]
+      properties:
+        iface:
+          type: string
+          example: wan
+        configured:
+          type: boolean
+          description: The interface exists in /etc/config/network.
+        proto:
+          type: string
+          nullable: true
+          example: dhcp
+        up:
+          type: boolean
+        pending:
+          type: boolean
+        device:
+          type: string
+          nullable: true
+        ipv4:
+          type: array
+          items:
+            type: string
+          example: ['192.0.2.10/24']
+        gateway:
+          type: string
+          nullable: true
+        metric:
+          type: integer
+          nullable: true
+        uptime_s:
+          type: integer
+          nullable: true
+        errors:
+          type: array
+          nullable: true
+          description: netifd's errors for the interface, e.g. the qmi proto's PIN_STATUS_FAILED, with an explanation.
+          items:
+            type: object
+            properties:
+              code:
+                type: string
+              message:
+                type: string
+                nullable: true
+        held_down_by:
+          type: array
+          nullable: true
+          description: Rules that keep this uplink down.
+          items:
+            type: string
+        also:
+          type: array
+          description: Other interfaces that go up and down with this one (wan6).
+          items:
+            type: string
+    ModemState:
+      type: object
+      required: [present]
+      properties:
+        device:
+          type: string
+          nullable: true
+          example: /dev/cdc-wdm0
+        present:
+          type: boolean
+        responding:
+          type: boolean
+          nullable: true
+        operating_mode:
+          type: string
+          nullable: true
+          example: online
+        registration:
+          type: string
+          nullable: true
+          example: registered
+        operator:
+          type: object
+          nullable: true
+          properties:
+            name:
+              type: string
+              nullable: true
+            mcc:
+              type: integer
+              nullable: true
+            mnc:
+              type: integer
+              nullable: true
+            roaming:
+              type: boolean
+              nullable: true
+        radio:
+          type: string
+          nullable: true
+          description: Radio technology in use (lte, umts, ...).
+        service:
+          type: object
+          nullable: true
+        signal:
+          type: object
+          nullable: true
+          properties:
+            type:
+              type: string
+              nullable: true
+            rssi:
+              type: number
+              nullable: true
+            rsrq:
+              type: number
+              nullable: true
+            rsrp:
+              type: number
+              nullable: true
+            sinr:
+              type: number
+              nullable: true
+            ecio:
+              type: number
+              nullable: true
+        sim:
+          type: object
+          nullable: true
+        networks:
+          type: array
+          nullable: true
+          items:
+            type: string
+        radio_modes:
+          type: array
+          nullable: true
+          items:
+            type: string
+          example: [auto, 4g, 3g]
+        radio_mode:
+          type: string
+          example: auto
+        radio_mode_rule:
+          type: string
+          nullable: true
+        restore_pending:
+          type: boolean
+          description: The modem's original radio mode still has to be restored.
+        hint:
+          type: string
+          nullable: true
+        errors:
+          type: array
+          nullable: true
+          items:
+            type: string
+        updated_at:
+          type: string
+          nullable: true
+
+    HardwarePending:
+      type: object
+      properties:
+        status:
+          type: string
+          example: hardware-pending
+        note:
+          type: string
+
+    WifiStatus:
+      type: object
+      required: [status, note, available, radios]
+      description: Wi-Fi part of GET /status. status stays hardware-pending until tested on the router.
+      properties:
+        status:
+          type: string
+          example: hardware-pending
+        note:
+          type: string
+        available:
+          type: boolean
+          description: True when at least one access point is up (kick, txpower and restart can work).
+        radios:
+          type: array
+          items:
+            $ref: '#/components/schemas/WifiRadio'
+        down_by_netsim:
+          type: object
+          nullable: true
+          additionalProperties:
+            type: array
+            items:
+              type: string
+          description: Radios netsim has taken down, by owner (restart, power-off); null when none.
+
+    WifiRadio:
+      type: object
+      required: [radio, up, phy, interfaces, txpower_override_dbm]
+      properties:
+        radio:
+          type: string
+          example: radio0
+        up:
+          type: boolean
+        phy:
+          type: string
+          nullable: true
+          example: phy0
+        band:
+          type: string
+          nullable: true
+          example: 2g
+        interfaces:
+          type: array
+          items:
+            type: string
+          example: [phy0-ap0]
+        txpower_override_dbm:
+          type: integer
+          nullable: true
+          description: The power a netsim rule set, null when the radio has its own setting.
+        txpower_dbm:
+          type: number
+          nullable: true
+          description: GET /wifi only. What the driver reports now (iw dev <if> info).
+        max_dbm:
+          type: number
+          nullable: true
+          description: GET /wifi only. Regulatory maximum (iw phy <phy> info).
+
+    WifiDetail:
+      type: object
+      required: [status, note, available, radios, clients, bans]
+      allOf:
+        - $ref: '#/components/schemas/WifiStatus'
+        - type: object
+          required: [clients, bans]
+          properties:
+            clients:
+              type: array
+              items:
+                type: object
+                required: [mac, aps]
+                properties:
+                  mac:
+                    type: string
+                  aps:
+                    type: array
+                    items:
+                      type: string
+                    description: hostapd BSS objects, e.g. hostapd.phy0-ap0.
+            bans:
+              type: array
+              items:
+                type: object
+                required: [mac, until]
+                properties:
+                  mac:
+                    type: string
+                  until:
+                    type: string
+                    format: date-time
+
+    WifiKickRequest:
+      type: object
+      additionalProperties: false
+      required: [mac]
+      properties:
+        mac:
+          type: string
+          pattern: '^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$'
+          description: The Wi-Fi client's MAC address.
+        repeat_every_s:
+          type: integer
+          minimum: 5
+          maximum: 3600
+          description: Kick again every N seconds until duration_s ends (a rule). Leave out to kick once.
+        ban_s:
+          type: integer
+          minimum: 0
+          maximum: 60
+          description: Refuse the client's reconnection for this long after each kick (hostapd ban). Default 0.
+        reason:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          description: IEEE 802.11 reason code sent with the disassociation/deauthentication. Default 3.
+        duration_s:
+          type: number
+          minimum: 1
+          maximum: 3600
+          default: 300
+          description: Repeated kicks only; ignored for a single kick.
+        hold:
+          type: boolean
+        label:
+          type: string
+          maxLength: 64
+
+    WifiKickResult:
+      type: object
+      required: [id, applied, target, expires_at, hold, state]
+      properties:
+        id:
+          type: string
+          nullable: true
+          description: The rule id for repeated kicks; null for a single kick.
+        applied:
+          type: object
+          required: [mac, reason, ban_s, kicks]
+          properties:
+            mac:
+              type: string
+            repeat_every_s:
+              type: integer
+            reason:
+              type: integer
+            ban_s:
+              type: integer
+            kicks:
+              type: integer
+        target:
+          $ref: '#/components/schemas/TargetView'
+        aps:
+          type: array
+          items:
+            type: string
+          description: The access points (hostapd BSS objects) the client was on; empty if it was not connected.
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+        hold:
+          type: boolean
+        label:
+          type: string
+          nullable: true
+        clamped:
+          type: array
+          items:
+            type: string
+        warning:
+          type: string
+        state:
+          $ref: '#/components/schemas/Status'
+
+    WifiTxpowerRequest:
+      type: object
+      additionalProperties: false
+      required: [dbm]
+      properties:
+        dbm:
+          type: number
+          minimum: 0
+          maximum: 20
+          description: Transmit power in dBm, rounded to a whole number and clamped to 0 .. the regulatory maximum.
+        radio:
+          type: string
+          description: Radio section name, e.g. radio0. Needed only when several radios are up.
+        duration_s:
+          type: number
+          minimum: 1
+          maximum: 3600
+          default: 300
+        hold:
+          type: boolean
+        label:
+          type: string
+          maxLength: 64
+
+    WifiRestartRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        radio:
+          type: string
+          description: One radio; default every radio with an access point up.
+        label:
+          type: string
+          maxLength: 64
+
+    WifiRestartResult:
+      type: object
+      required: [restarted, clients_disconnected, back_in_s, state]
+      properties:
+        restarted:
+          type: array
+          items:
+            type: string
+        clients_disconnected:
+          type: integer
+        back_in_s:
+          type: number
+        note:
+          type: string
+        state:
+          $ref: '#/components/schemas/Status'
+
+    Status:
+      type: object
+      required: [version, time, active, rules, uplink, wifi, features, warnings, config]
+      properties:
+        version:
+          type: string
+          example: 0.1.0
+        time:
+          type: string
+          format: date-time
+          description: Router clock (wrong until the router has had NTP).
+        active:
+          type: boolean
+          description: true when at least one rule is active.
+        rules:
+          type: array
+          items:
+            $ref: '#/components/schemas/RuleView'
+        control_counters:
+          type: object
+          description: Counters of the exempt class carrying the router's own traffic.
+        scenario:
+          nullable: true
+          description: The running scenario, or null.
+          allOf:
+            - $ref: '#/components/schemas/ScenarioRunning'
+        uplink:
+          $ref: '#/components/schemas/UplinkStatus'
+        wifi:
+          $ref: '#/components/schemas/WifiStatus'
+        features:
+          type: object
+          properties:
+            domain_upload_shaping:
+              type: boolean
+              description: Upload shaping by destination domain needs the kernel's act_connmark.
+            ipv6_forwarding:
+              type: string
+              enum: [normal, disabled while rules are active]
+            power:
+              type: object
+              description: >
+                Turn off (F35) - bridge_filter (kernel can load table bridge netsim), switch ({dev, lan_ports,
+                admin_port}, null without a switch chip), wifi_control, applied ({bridge_table, switch,
+                ports_disabled, wifi_down}).
+        warnings:
+          type: array
+          items:
+            type: string
+        config:
+          type: object
+          properties:
+            lan_dev:
+              type: string
+            lan_ip:
+              type: string
+            api_port:
+              type: integer
+
+    Device:
+      type: object
+      required: [ip, mac, connection, rules]
+      properties:
+        ip:
+          type: string
+          example: 192.168.8.10
+        mac:
+          type: string
+          example: '02:42:c0:a8:08:0a'
+        hostname:
+          type: string
+          nullable: true
+        name:
+          type: string
+          nullable: true
+          description: Name given with PUT /devices/{mac}, or null.
+        connection:
+          type: string
+          enum: [wired, wireless]
+        rules:
+          type: array
+          items:
+            type: string
+          description: Ids of the active rules that apply to this device.
+        note:
+          type: string
+          description: Present for devices known only from a DHCP lease.
+
+    DeviceList:
+      type: object
+      required: [devices]
+      properties:
+        devices:
+          type: array
+          items:
+            $ref: '#/components/schemas/Device'
+
+    DnsRequest:
+      allOf:
+        - $ref: '#/components/schemas/Duration'
+        - type: object
+          required: [mode]
+          properties:
+            mode:
+              type: string
+              enum: [timeout, nxdomain, servfail, slow]
+              description: >
+                timeout - no answer (queries dropped). nxdomain / servfail - that response code at once.
+                slow - the real answer, delay_ms late.
+            delay_ms:
+              type: integer
+              minimum: 1
+              maximum: 30000
+              default: 2000
+              description: slow only (400 with another mode).
+            domains:
+              type: array
+              minItems: 1
+              maxItems: 32
+              items:
+                type: string
+              description: Domain names; each covers its subdomains. Omit for every name.
+              example: ['api.example.com']
+            block_doh:
+              type: boolean
+              default: false
+              description: >
+                Also refuse DNS-over-TLS (tcp/853, udp/853 to anyone) and DNS-over-HTTPS (tcp/udp 443 to the
+                well-known resolvers in /usr/share/netsim/doh.json), and answer NXDOMAIN for those resolvers' names.
+            fail_pct:
+              type: integer
+              minimum: 1
+              maximum: 99
+              example: 30
+              description: >
+                Percent of matching lookups that get the fault (clamped to 1-99); the others are answered
+                normally by the router's resolver. Each lookup is decided on its own unless sticky is true.
+                Omit for every matching lookup. With mode timeout this also works for every name.
+            sticky:
+              type: boolean
+              default: false
+              example: true
+              description: >
+                Needs fail_pct (400 without it). Decide per name instead of per lookup (a hash of the name and a
+                random per-rule seed): for the rule's life each name either always works or always fails, about
+                fail_pct percent of names failing.
+            target:
+              $ref: '#/components/schemas/BlockTarget'
+            label:
+              $ref: '#/components/schemas/Label'
+
+    DhcpRotateRequest:
+      allOf:
+        - $ref: '#/components/schemas/Duration'
+        - type: object
+          properties:
+            target:
+              $ref: '#/components/schemas/BlockTarget'
+            every_s:
+              type: integer
+              minimum: 60
+              maximum: 3600
+              description: Rotate again every N seconds (clamped to 60-3600). Omit to rotate once.
+            label:
+              $ref: '#/components/schemas/Label'
+
+    DhcpReservationRequest:
+      type: object
+      required: [ip]
+      additionalProperties: false
+      properties:
+        ip:
+          type: string
+          description: IPv4 host address in the LAN subnet; not the router, not reserved or leased to another device.
+          example: 192.168.8.60
+        name:
+          type: string
+          minLength: 1
+          maxLength: 32
+          pattern: '^[A-Za-z0-9]([A-Za-z0-9-]{0,30}[A-Za-z0-9])?$'
+          description: Host name (letters, digits, hyphens), used as the device's DNS name.
+          example: till-2
+
+    DhcpReservation:
+      type: object
+      required: [mac, ip, name]
+      properties:
+        mac:
+          type: string
+        ip:
+          type: string
+        name:
+          type: string
+          nullable: true
+
+    DhcpReservationRemoved:
+      type: object
+      required: [mac, removed]
+      properties:
+        mac:
+          type: string
+        removed:
+          type: boolean
+
+    DhcpState:
+      type: object
+      required: [interface, subnet, router, pool, leases, reservations, rotations]
+      properties:
+        interface:
+          type: string
+        subnet:
+          type: string
+          example: 192.168.8.0/24
+        router:
+          type: string
+        pool:
+          type: object
+          properties:
+            start:
+              type: string
+            end:
+              type: string
+            leasetime:
+              type: string
+            configured:
+              type: boolean
+        leases:
+          type: array
+          items:
+            type: object
+            properties:
+              mac:
+                type: string
+              ip:
+                type: string
+              hostname:
+                type: string
+                nullable: true
+              expires:
+                type: string
+                nullable: true
+              reserved:
+                type: boolean
+        reservations:
+          type: array
+          items:
+            $ref: '#/components/schemas/DhcpReservation'
+        rotations:
+          type: array
+          items:
+            type: object
+            properties:
+              rule:
+                type: string
+              every_s:
+                type: integer
+                nullable: true
+              assignments:
+                type: object
+                additionalProperties:
+                  type: string
+              rotations:
+                type: integer
+
+    DeviceNameRequest:
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 32
+          description: 1-32 printable characters (UTF-8 allowed), not only spaces, no quotes (" ') or backslashes.
+          example: Till 2
+
+    DeviceName:
+      type: object
+      required: [mac, name]
+      properties:
+        mac:
+          type: string
+          description: Lower case.
+        name:
+          type: string
+          nullable: true
+
+    DeviceNameRemoved:
+      type: object
+      required: [mac]
+      properties:
+        mac:
+          type: string
+        name:
+          type: string
+          nullable: true
+
+    PresetInput:
+      allOf:
+        - $ref: '#/components/schemas/ConditionValues'
+        - type: object
+          properties:
+            description:
+              type: string
+              maxLength: 200
+
+    Preset:
+      allOf:
+        - $ref: '#/components/schemas/PresetInput'
+        - type: object
+          required: [builtin]
+          properties:
+            builtin:
+              type: boolean
+
+    PresetList:
+      type: object
+      required: [presets]
+      properties:
+        presets:
+          type: object
+          description: Presets keyed by name.
+          additionalProperties:
+            $ref: '#/components/schemas/Preset'
+
+    PresetOne:
+      type: object
+      required: [name, preset]
+      properties:
+        name:
+          type: string
+        preset:
+          $ref: '#/components/schemas/Preset'
+
+    PresetSaved:
+      type: object
+      required: [name, preset]
+      properties:
+        name:
+          type: string
+        preset:
+          $ref: '#/components/schemas/PresetInput'
+        clamped:
+          type: array
+          nullable: true
+          items:
+            type: string
+
+    PresetDeleted:
+      type: object
+      required: [deleted]
+      properties:
+        deleted:
+          type: string
+
+    ScenarioStep:
+      type: object
+      required: [action, hold_s]
+      additionalProperties: false
+      properties:
+        action:
+          type: string
+          description: >
+            API actions run the endpoint's own handler with `body` as its request body: conditions (POST /conditions),
+            outage (POST /outage), block (POST /block), dns (POST /dns), dhcp_rotate (POST /dhcp/rotate).
+            Local actions: wait (nothing; the network as it is), clear (remove the rules this scenario made),
+            remove (body {"step": N}: remove the rules step N made; steps are numbered from 1),
+            reset (reset the whole network, as POST /reset; the scenario keeps running).
+          example: conditions
+        body:
+          type: object
+          description: >
+            The endpoint's request body. Without duration_s the step's rules last until the step ends; with
+            duration_s they may outlast it, but never the scenario. "hold" is not allowed. A string may contain
+            ${name} for a declared param.
+          example: {"preset": "poor_4g"}
+        hold_s:
+          type: number
+          minimum: 1
+          maximum: 3600
+          description: How long the step lasts before the next one starts (clamped to 1-3600).
+        note:
+          type: string
+          maxLength: 100
+          description: Shown in GET /status and the log while the step runs.
+
+    ScenarioParam:
+      type: object
+      required: [example]
+      additionalProperties: false
+      properties:
+        description:
+          type: string
+          maxLength: 200
+        example:
+          type: string
+          maxLength: 253
+          description: Substituted for ${name} when the scenario is saved, to check its steps.
+
+    ScenarioInput:
+      type: object
+      required: [steps]
+      additionalProperties: false
+      properties:
+        description:
+          type: string
+          maxLength: 200
+        params:
+          type: object
+          description: Run-time parameters (at most 8), used in step bodies as ${name}.
+          additionalProperties:
+            $ref: '#/components/schemas/ScenarioParam'
+        steps:
+          type: array
+          minItems: 1
+          maxItems: 64
+          description: In order. The hold times add up to at most 14400 s, the scenario's overall deadline.
+          items:
+            $ref: '#/components/schemas/ScenarioStep'
+
+    Scenario:
+      type: object
+      required: [steps, total_s, builtin]
+      properties:
+        description:
+          type: string
+          nullable: true
+        params:
+          type: object
+          nullable: true
+          additionalProperties:
+            $ref: '#/components/schemas/ScenarioParam'
+        steps:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScenarioStep'
+        total_s:
+          type: number
+          description: Sum of the steps' hold times.
+        builtin:
+          type: boolean
+
+    ScenarioList:
+      type: object
+      required: [scenarios, running]
+      properties:
+        scenarios:
+          type: object
+          description: Scenarios keyed by name.
+          additionalProperties:
+            $ref: '#/components/schemas/Scenario'
+        running:
+          type: string
+          nullable: true
+          description: Name of the running scenario, or null.
+
+    ScenarioOne:
+      type: object
+      required: [name, scenario]
+      properties:
+        name:
+          type: string
+        scenario:
+          $ref: '#/components/schemas/Scenario'
+
+    ScenarioSaved:
+      type: object
+      required: [name, scenario]
+      properties:
+        name:
+          type: string
+        scenario:
+          $ref: '#/components/schemas/Scenario'
+        clamped:
+          type: array
+          nullable: true
+          items:
+            type: string
+          description: Fields that were clamped, e.g. steps[2].hold_s or steps[0].body.duration_s.
+
+    ScenarioDeleted:
+      type: object
+      required: [deleted]
+      properties:
+        deleted:
+          type: string
+
+    ScenarioRunRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        params:
+          type: object
+          description: A string value for every param the scenario declares (IPv4, CIDR or domain for a dest).
+          additionalProperties:
+            type: string
+            maxLength: 253
+          example: {"dest": "api.example.com"}
+        target:
+          type: object
+          additionalProperties: false
+          description: Apply every step to these devices only (merged into each API step's target). Devices only.
+          properties:
+            devices:
+              type: array
+              minItems: 1
+              maxItems: 32
+              items:
+                type: string
+        label:
+          $ref: '#/components/schemas/Label'
+
+    ScenarioRunning:
+      type: object
+      required: [name, step, steps, action, started_at, ends_at, remaining_s, step_remaining_s, rules]
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+          nullable: true
+        label:
+          type: string
+          nullable: true
+        source:
+          type: string
+        params:
+          type: object
+          nullable: true
+        target:
+          type: object
+          nullable: true
+        started_at:
+          type: string
+          format: date-time
+        ends_at:
+          type: string
+          format: date-time
+          description: The scenario's overall deadline; its rules are gone by then.
+        remaining_s:
+          type: number
+        total_s:
+          type: number
+        step:
+          type: integer
+          description: Current step, numbered from 1.
+        steps:
+          type: integer
+          description: Number of steps.
+        action:
+          type: string
+        note:
+          type: string
+          nullable: true
+        hold_s:
+          type: number
+        step_started_at:
+          type: string
+          format: date-time
+        step_ends_at:
+          type: string
+          format: date-time
+        step_remaining_s:
+          type: number
+        rules:
+          type: array
+          items:
+            type: string
+          description: Ids of the active rules this scenario made.
+
+    ScenarioStarted:
+      type: object
+      required: [scenario, state]
+      properties:
+        scenario:
+          $ref: '#/components/schemas/ScenarioRunning'
+        state:
+          $ref: '#/components/schemas/Status'
+
+    ScenarioStopped:
+      type: object
+      required: [stopped, reset, state]
+      properties:
+        stopped:
+          type: string
+          nullable: true
+          description: Name of the scenario that was stopped, or null if none was running.
+        reset:
+          type: boolean
+          description: true when the network was reset.
+        state:
+          $ref: '#/components/schemas/Status'
+
+    LogEvent:
+      type: object
+      required: [ts, source, action]
+      additionalProperties: true
+      description: >
+        One event. Other fields depend on the action: rule, mode, preset, applied, params, target, dest,
+        expires_at, flows_marked, label, device_names, mac, name, previous, duration_s, phase, until, ips, error,
+        ip, moved, assignments, pool_full, resolved.
+      properties:
+        ts:
+          type: string
+          format: date-time
+          example: '2026-12-04T14:30:10.123Z'
+        source:
+          type: string
+          enum: [api, panel, mcp, controller]
+        action:
+          type: string
+          description: >
+            controller.start, conditions.apply, outage.start, outage.phase, block.start, block.cut,
+            rule.extend, rule.remove, rule.expired, preset.save, preset.delete, device.name,
+            domain.resolved, reset, engine.error, internal.error, scenario.save, scenario.delete,
+            scenario.start, scenario.step, scenario.finish, scenario.stop, dns.start, dhcp.rotate_start,
+            dhcp.rotate, dhcp.reserve, dhcp.unreserve, device.moved, wifi.kick_start, wifi.kick, wifi.txpower,
+            wifi.restart, wifi.restart_up, uplink.select, uplink.kill, uplink.modem_restart, uplink.modem_mode,
+            rule.replaced, modem.command, modem.restore_pending, power.off.
+          example: conditions.apply
+        rule:
+          type: string
+
+    EventList:
+      type: object
+      required: [events]
+      properties:
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/LogEvent'

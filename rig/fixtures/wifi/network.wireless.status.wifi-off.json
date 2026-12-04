@@ -1,0 +1,19 @@
+{
+	"radio0": {
+		"up": true,
+		"pending": false,
+		"autostart": true,
+		"disabled": false,
+		"retry_setup_failed": false,
+		"config": {
+			"type": "mac80211",
+			"band": "2g",
+			"channel": "1",
+			"htmode": "HT20",
+			"path": "platform/10300000.wmac"
+		},
+		"interfaces": [
+			
+		]
+	}
+}

@@ -1,0 +1,1 @@
+{"registration":"searching","radio_interface":["lte"],"plmn_mcc":234,"plmn_mnc":10,"plmn_description":"","roaming":true}

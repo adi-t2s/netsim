@@ -1,0 +1,1 @@
+[{"type":"lte","rssi":-60,"rsrq":-10,"rsrp":-90,"snr":12.4},{"type":"5gnr","rsrp":-95,"snr":8.5,"rsrq":-11}]

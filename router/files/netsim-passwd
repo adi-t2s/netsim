@@ -1,0 +1,33 @@
+#!/bin/sh
+# Set or remove the netsim panel password. Run it on the router:
+#   netsim-passwd          # asks for the new password twice
+#   netsim-passwd --clear  # remove it (the panel then asks for the API token)
+# Only a salted hash is stored (option password_hash in /etc/config/netsim).
+# The API token is unchanged; MCP and scripts keep using it.
+set -e
+
+if [ "$1" = "--clear" ]; then
+	uci -q delete netsim.main.password_hash || true
+	uci commit netsim
+	echo "netsim: panel password removed"
+	exit 0
+fi
+
+[ -t 0 ] || { echo "netsim-passwd: run this in an interactive SSH session" >&2; exit 1; }
+trap 'stty echo 2>/dev/null' EXIT INT TERM
+printf 'New panel password: '; stty -echo; read -r p1; stty echo; echo
+printf 'Repeat it: '; stty -echo; read -r p2; stty echo; echo
+[ "$p1" = "$p2" ] || { echo "netsim-passwd: the passwords don't match; nothing changed" >&2; exit 1; }
+
+# The password goes to ucode on stdin, never on a command line.
+printf '%s\n' "$p1" | ucode -e '
+import * as A from "netsim.auth";
+import { stdin } from "fs";
+import { cursor } from "uci";
+let p = rtrim(stdin.read("line") ?? "", "\n");
+if (length(p) < A.MIN_LENGTH) { warn("netsim-passwd: use at least ", A.MIN_LENGTH, " characters; nothing changed\n"); exit(1); }
+let c = cursor();
+c.set("netsim", "main", "password_hash", A.make_hash(p));
+c.commit("netsim");
+print("netsim: panel password set\n");
+'

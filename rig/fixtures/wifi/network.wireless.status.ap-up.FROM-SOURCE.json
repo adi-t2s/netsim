@@ -1,0 +1,27 @@
+{
+	"_source": "NOT RECORDED. Written from /lib/netifd/wireless-device.uc status()/get_status_data() on r38717 (section, config, ifname, vlans, stations), with the recorded radio0 config. Replace with a recording once Wi-Fi is enabled.",
+	"radio0": {
+		"up": true,
+		"pending": false,
+		"autostart": true,
+		"disabled": false,
+		"retry_setup_failed": false,
+		"config": {
+			"type": "mac80211",
+			"band": "2g",
+			"channel": "1",
+			"htmode": "HT20",
+			"path": "platform/10300000.wmac",
+			"txpower": 17
+		},
+		"interfaces": [
+			{
+				"section": "default_radio0",
+				"config": { "mode": "ap", "ssid": "netsim-test", "encryption": "psk2", "network": [ "lan" ] },
+				"ifname": "phy0-ap0",
+				"vlans": [],
+				"stations": []
+			}
+		]
+	}
+}

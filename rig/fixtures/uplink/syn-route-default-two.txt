@@ -1,0 +1,2 @@
+default via 10.64.64.64 dev wwan0  metric 20 
+default via 192.0.2.1 dev eth0.2  metric 10 
