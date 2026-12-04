@@ -1,0 +1,10 @@
+# build outputs
+/build/
+/image/out/
+/image/cache/
+*.bin
+*.tar.zst
+*.tar.xz
+node_modules/
+.DS_Store
+*.textClipping
