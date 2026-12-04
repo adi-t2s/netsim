@@ -2,11 +2,16 @@
 
 netsim turns an OpenWrt router into a controllable bad-internet simulator. It is built and tested on a TP-Link
 TL-MR6400 v7, and other OpenWrt routers should work too (see [Other OpenWrt routers](#hardware-and-status)).
-A device joins the router by Wi-Fi or cable and gets whatever network conditions you apply: slow, laggy, lossy, intermittent,
-or connected but broken. Nothing is installed on the device under test.
+A device joins the router by Wi-Fi or cable and gets whatever network conditions you apply: slow, laggy, lossy,
+intermittent, or connected but broken. Nothing is installed on the device under test.
 
-You control it from a web panel, an HTTP API or an MCP server, so an AI assistant can change the network while
-it tests your app.
+**Built for AI.** netsim comes with an MCP server, so any AI tool that speaks the Model Context Protocol (Claude
+Code, the Claude desktop app, Cursor, VS Code and others) can connect to the router and control the network
+itself. An AI agent testing your app can make the connection slow, cut it mid-request, break DNS or switch to 4G,
+watch how the app copes, and put everything back. Every API operation is an MCP tool, and on connect the server
+explains netsim to the AI in plain text, so it needs no prior knowledge of netsim.
+
+People use the same router from a web panel, and scripts and CI from an HTTP API.
 
 ![The netsim web panel: active changes with countdowns, one-tap Quick start levels and automatic tests](docs/images/panel-overview.png)
 
@@ -132,8 +137,8 @@ Values out of range are clamped, and the response lists what was clamped. Invali
 
 ### MCP server
 
-`mcp/` holds `netsim-mcp`, a stdio server that lets Claude Code or the Claude desktop app change network
-conditions while it tests your app. It has a tool for every API operation, and on connect it sends an overview
+`mcp/` holds `netsim-mcp`, a stdio MCP server that lets any MCP-capable AI tool (Claude Code, the Claude desktop
+app, Cursor, VS Code and others) change network conditions while it tests your app. It has a tool for every API operation, and on connect it sends an overview
 so an assistant that knows nothing about netsim can use it. Run it on a machine on the router's LAN.
 
 ```sh
@@ -146,7 +151,8 @@ claude mcp add netsim \
   -- node /absolute/path/to/mcp/dist/index.js
 ```
 
-Needs Node 20 or later. Setup for the Claude desktop app, the tool list and the error messages are in
+That example is for Claude Code. Other tools take the same command, `node /absolute/path/to/mcp/dist/index.js`,
+with the two environment variables, in their own MCP settings. Needs Node 20 or later. Setup for the Claude desktop app, the tool list and the error messages are in
 [mcp/README.md](mcp/README.md). Requests carry `X-Netsim-Source: mcp`, so the event log shows which changes came
 from the assistant.
 
