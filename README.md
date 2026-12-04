@@ -280,4 +280,4 @@ tests together.
 
 ## Licence
 
-Licence: to be decided.
+MIT. See [LICENSE](LICENSE).
