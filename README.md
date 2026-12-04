@@ -7,6 +7,8 @@ or connected but broken. Nothing is installed on the device under test.
 You control it from a web panel, an HTTP API or an MCP server, so an AI assistant can change the network while
 it tests your app.
 
+![The netsim web panel: active changes with countdowns, one-tap Quick start levels, automatic tests and a one-line row per device](docs/images/panel-desktop.png)
+
 ## Why it exists
 
 Our apps run on tills, tablets, kiosks, printers and phones. They talk to cloud APIs over shop Wi-Fi and 4G.
@@ -146,6 +148,13 @@ claude mcp add netsim \
 Needs Node 20 or later. Setup for the Claude desktop app, the tool list and the error messages are in
 [mcp/README.md](mcp/README.md). Requests carry `X-Netsim-Source: mcp`, so the event log shows which changes came
 from the assistant.
+
+The panel's cards for network quality, DNS faults, scheduled drops and outages. Most have one-tap patterns that
+fill in the fields:
+
+![Network quality, DNS faults, Scheduled drops and Outages cards in the netsim panel](docs/images/panel-cards.png)
+
+_Screenshots use sample devices from the test mock, not a real network._
 
 ## Typical uses
 
